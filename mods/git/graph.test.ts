@@ -249,7 +249,7 @@ test('a .tilidrc above the repo or its main checkout names the Tilid project tic
 })
 
 describe('patchChunks', () => {
-  test('cuts a commit patch per file, from the first hunk, saying why when a file has none', () => {
+  test('cuts a patch per file path, from the first hunk, saying why when a file has none', () => {
     const patch = [
       'diff --git a/src/a.ts b/src/a.ts',
       'index 1..2 100644',
@@ -263,10 +263,18 @@ describe('patchChunks', () => {
       'diff --git a/run.sh b/run.sh',
       'old mode 100644',
       'new mode 100755',
+      'diff --git a/my notes.md b/my notes.md',
+      '@@ -0,0 +1 @@',
+      '+hi',
       '',
     ].join('\n')
 
-    expect(patchChunks(patch)).toEqual([['@@ -1 +1 @@', '-old', '+new'], ['Binary file · no text diff'], ['No text diff']])
+    expect([...patchChunks(patch)]).toEqual([
+      ['src/a.ts', ['@@ -1 +1 @@', '-old', '+new']],
+      ['logo.png', ['Binary file · no text diff']],
+      ['run.sh', ['No text diff']],
+      ['my notes.md', ['@@ -0,0 +1 @@', '+hi']],
+    ])
   })
 })
 
@@ -311,6 +319,6 @@ describe('commitRows', () => {
     const file = (path: string) => ({ path, status: 'M', add: 3, del: 0, lines: ['@@ -0,0 +1,3 @@', '+1', '+2', '+3'] })
     const { rows } = commitRows([file('a'), file('b')], 5)
 
-    expect(rows.map(r => r.kind === 'file' ? r.file.path : r.text)).toEqual(['a', '@@ -0,0 +1,3 @@', '1', '2', '3', 'b', 'Diff left out: the commit is too large to show whole'])
+    expect(rows.map(r => r.kind === 'file' ? r.file.path : r.text)).toEqual(['a', '@@ -0,0 +1,3 @@', '1', '2', '3', 'b', 'Diff left out: too many changed lines to show at once'])
   })
 })

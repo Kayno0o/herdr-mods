@@ -128,17 +128,20 @@ export function diffRows(lines) {
 // A diff's lines kept to what a list draws quickly: the first 1500, none longer than 4000 characters.
 export const cut = (lines) => lines.slice(0, 1500).map((line) => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line);
 
-// `git show -p` without renames, one array per file in git's order: its lines from the first hunk on, or one line saying why it has none.
+// A patch made without renames, by path: each file's lines from the first hunk on, or one line saying why it has none. With no rename `a/<path> b/<path>` holds the path twice, so its first half is the path even when it holds spaces.
 export function patchChunks(stdout) {
   const chunks = [];
   for (const line of stdout.replace(/\n$/, "").split("\n")) {
-    if (line.startsWith("diff --git ")) chunks.push({ lines: [], binary: false });
+    if (line.startsWith("diff --git ")) {
+      const names = line.slice("diff --git ".length);
+      chunks.push({ path: names.slice(2, (names.length - 1) / 2), lines: [], binary: false });
+    }
     const chunk = chunks.at(-1);
     if (!chunk) continue;
     if (chunk.lines.length || line.startsWith("@@")) chunk.lines.push(line);
     else if (line.startsWith("Binary files ")) chunk.binary = true;
   }
-  return chunks.map(({ lines, binary }) => lines.length ? lines : [binary ? "Binary file · no text diff" : "No text diff"]);
+  return new Map(chunks.map(({ path, lines, binary }) => [path, lines.length ? lines : [binary ? "Binary file · no text diff" : "No text diff"]]));
 }
 
 // A commit's files as tree rows, folders first and by name, a folder holding nothing but one folder merged into it ("lib/deep"); `order` is its files top to bottom.
@@ -172,7 +175,7 @@ export function fileTree(files) {
   return { rows, order };
 }
 
-// Every file of a commit stacked as a header row then its numbered diff rows, the diffs past `budget` lines left out; `starts` is each file's header index.
+// Every file of a change stacked as a header row then its numbered diff rows, the diffs past `budget` lines left out; `starts` is each file's header index.
 export function commitRows(files, budget = 20000) {
   const rows = [], starts = [];
   let left = budget;
@@ -180,7 +183,7 @@ export function commitRows(files, budget = 20000) {
     starts.push(rows.length);
     rows.push({ kind: "file", file });
     const lines = cut(file.lines);
-    if (lines.length > left) { rows.push({ kind: "", text: "Diff left out: the commit is too large to show whole" }); left = 0; continue; }
+    if (lines.length > left) { rows.push({ kind: "", text: "Diff left out: too many changed lines to show at once" }); left = 0; continue; }
     left -= lines.length;
     rows.push(...diffRows(lines));
   }

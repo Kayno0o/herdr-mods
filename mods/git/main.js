@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, v_resizable, resizable_panel } from "gpui-base";
 import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, shared, setShared, run } from "herdr";
-import { CURRENT, logArgs, parseLog, SEARCH_DEPTH, lanesOf, labelsOf, shortAge, fullDate, diffRows, cut, patchChunks, fileTree, commitRows, numstat, lineCounts, countableArgs, parseCountable, trackerOf, ticketLink, tilidUrl, FIND_TILIDRC } from "./graph.js";
+import { CURRENT, logArgs, parseLog, SEARCH_DEPTH, lanesOf, labelsOf, shortAge, fullDate, patchChunks, fileTree, commitRows, numstat, lineCounts, countableArgs, parseCountable, trackerOf, ticketLink, tilidUrl, FIND_TILIDRC } from "./graph.js";
 import { CHANGED, Menu, Dialog, act, openMenu, openDialog, runPlan } from "./overlay.js";
 import { plan } from "./actions.js";
 import { BUN, CLI } from "./paths.js";
@@ -34,6 +34,11 @@ const MAX_DETAILS = 200;
 const DIFF_ROW_H = 20;
 const FILE_HEADER_H = 30;
 const TREE_W = 280;
+// Below this width the file tree sits above the diffs instead of beside them, so a narrow pane keeps its width for the code.
+const SIDE_TREE_MIN_W = 700;
+const STACKED_TREE_MAX_H = 128;
+// Past this many new files the rest are listed without reading them, as each one is a read of its own.
+const MAX_FRESH_READ = 100;
 const ICON = (name) => `mods/git/${name}.svg`;
 const clip = (name) => name.length > 22 ? `${name.slice(0, 21)}…` : name;
 const REVIEWS_EVERY_MS = 30000;
@@ -59,9 +64,9 @@ export default class Git extends View {
     const p = props() ?? {};
     if (p.menu) { this.overlay = new Menu(p.menu); return; }
     if (p.dialog) { this.overlay = new Dialog(p.dialog, cx); return; }
-    this.files = []; this.rows = []; this.diffWidth = 0; this.hasHead = false; this.message = ""; this.handle = cx.focus_handle();
-    this.commitView = null; this.commitScroll = VirtualListScrollHandle.new();
-    this.limit = PAGE; this.details = new Map(); this.families = new Map(); this.height = 0; this.changedSeen = shared(CHANGED);
+    this.files = []; this.hasHead = false; this.message = ""; this.handle = cx.focus_handle();
+    this.filesView = null; this.filesScroll = VirtualListScrollHandle.new();
+    this.limit = PAGE; this.details = new Map(); this.families = new Map(); this.height = 0; this.width = 0; this.changedSeen = shared(CHANGED);
     this.async = cx;
     this.input = InputState.new({ placeholder: "Commit message" });
     this.input.on("change", (_e, cx) => {
@@ -181,12 +186,8 @@ export default class Git extends View {
         if (this.selected === CURRENT && !files.length) this.selected = null;
         if (!this.selected) this.selected = files.length ? CURRENT : headHash;
         if (this.selected === CURRENT) {
-          if (this.open && !files.some((f) => f.path === this.open)) this.open = null;
-          if (!this.open && files.length) this.open = files[0].path;
-          if (this.open) {
-            try { await this.load(this.open, context); }
-            catch { if (key() === context) this.setLines(["Cannot preview this diff (too large or unreadable)"]); }
-          } else this.setLines([]);
+          try { await this.loadCurrent(context); }
+          catch (e) { if (key() === context) this.note = `Cannot preview these changes: ${e}`; }
         } else if (this.selected && (lost || !this.details.has(this.selected))) this.showCommit(this.selected, cx);
       } catch (e) { if (key() === context) this.error = String(e); }
       finally { this.loading = false; cx.notify(); if (this.again) this.refresh(cx); }
@@ -227,56 +228,44 @@ export default class Git extends View {
   }
 
   clear() {
-    this.root = null; this.on = null; this.family = null; this.files = []; this.open = null; this.watched = new Set(); this.limited = false;
+    this.root = null; this.on = null; this.family = null; this.files = []; this.watched = new Set(); this.limited = false;
     this.branch = null; this.branches = []; this.remotes = []; this.behind = 0; this.ahead = 0; this.hasUpstream = false; this.picking = false;
-    this.graph = null; this.more = false; this.headHash = null; this.selected = null; this.details = new Map(); this.commitFile = null; this.commitView = null;
-    this.setLines([]);
+    this.graph = null; this.more = false; this.headHash = null; this.selected = null; this.details = new Map(); this.jumped = null; this.filesView = null;
   }
 
   repo() { return { root: this.root, on: this.on, ctx: { branch: this.branch, remotes: this.remotes } }; }
 
-  async load(path, context) {
-    const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
-    if (!file) return;
-    let lines;
-    if (file.fresh || (!this.hasHead && file.status === "A")) {
-      const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
-      if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
-      else if (text.includes("\0")) lines = ["Binary file · no text diff"];
-      else {
-        file.add = countLines(text);
-        lines = [`@@ -0,0 +1,${file.add} @@`, ...text.slice(0, 400000).replace(/\n$/, "").split("\n").slice(0, 1500).map(l => `+${l}`)];
-      }
-    } else {
-      const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", path], { cwd: root, on });
-      if (r.code !== 0) throw new Error(r.stderr);
-      const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
-      lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
-    }
-    if (key() === context && this.selected === CURRENT && this.open === path) this.setLines(cut(lines));
+  // Every changed file of the work tree stacked like a commit's: the tracked ones diffed against HEAD at once, a new file's lines read whole.
+  async loadCurrent(context) {
+    const root = this.root, on = this.on, files = this.files;
+    const whole = files.filter((f) => f.fresh || (!this.hasHead && f.status === "A"));
+    const [diff, read] = await Promise.all([
+      this.hasHead ? exec("git", [...READ, "-c", "core.quotePath=false", "diff", "HEAD", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"], { cwd: root, on }) : { code: 0, stdout: "", stderr: "" },
+      Promise.all(whole.slice(0, MAX_FRESH_READ).map(async (f) => [f.path, await this.newFileLines(root, on, f)])),
+    ]);
+    if (diff.code !== 0) throw new Error(diff.stderr);
+    if (key() !== context || this.selected !== CURRENT) return;
+    const chunks = patchChunks(diff.stdout), texts = new Map(read);
+    this.filesView = this.viewOf(CURRENT, files.map((f) => ({ ...f, lines: texts.get(f.path) ?? chunks.get(f.path) ?? [whole.includes(f) ? "New file · not read, too many new files" : "No text diff"] })));
   }
 
-  setLines(lines) {
-    this.rows = diffRows(lines);
-    this.diffWidth = Math.max(300, ...lines.map(line => line.length * 7 + 50));
+  async newFileLines(root, on, file) {
+    const text = await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
+    if (text === null) return ["Cannot preview this file (binary, too large, or unreadable)"];
+    if (text.includes("\0")) return ["Binary file · no text diff"];
+    file.add = countLines(text);
+    return [`@@ -0,0 +1,${file.add} @@`, ...text.slice(0, 400000).replace(/\n$/, "").split("\n").slice(0, 1500).map(l => `+${l}`)];
   }
 
   select(hash, cx) {
     if (this.selected === hash) return;
-    this.selected = hash; this.note = null; this.setLines([]);
-    if (hash === CURRENT) { this.open = null; this.refresh(cx); } else this.showCommit(hash, cx);
+    this.selected = hash; this.note = null;
+    if (hash === CURRENT) { this.jumped = null; this.filesView = null; this.refresh(cx); } else this.showCommit(hash, cx);
     cx.notify();
   }
 
-  pick(path, cx) {
-    this.open = path; this.setLines([]); this.note = null;
-    const context = this.context;
-    cx.spawn(async (cx) => {
-      try { await this.load(path, context); }
-      catch (e) { if (key() === context && this.open === path) this.note = `Cannot preview this diff (too large or unreadable): ${e}`; }
-      cx.notify();
-    });
-    cx.notify();
+  stage(f, cx) {
+    this.act("Stage", f.staged ? (this.hasHead ? ["restore", "--staged", "--", f.path] : ["rm", "--cached", "--", f.path]) : ["add", "--", f.path], cx);
   }
 
   commit(cx) {
@@ -294,9 +283,9 @@ export default class Git extends View {
   // A commit's body, committer and files, kept for the last few looked at, and its whole patch, stacked file by file in the tree's order.
   showCommit(hash, cx) {
     const root = this.root, on = this.on, context = this.context;
-    this.commitFile = null; this.commitView = null;
+    this.jumped = null; this.filesView = null;
     cx.spawn(async (cx) => {
-      const show = (...flags) => exec("git", [...READ, "show", "--first-parent", "--no-renames", "--no-color", "--no-ext-diff", ...flags, hash], { cwd: root, on });
+      const show = (...flags) => exec("git", [...READ, "-c", "core.quotePath=false", "show", "--first-parent", "--no-renames", "--no-color", "--no-ext-diff", ...flags, hash], { cwd: root, on });
       const known = this.details.get(hash);
       let details, patch;
       try { [details, patch] = await Promise.all([known ?? this.readDetails(show), show("--format=", "--patch", "--no-textconv")]); }
@@ -306,7 +295,10 @@ export default class Git extends View {
         this.details.set(hash, details);
         if (this.details.size > MAX_DETAILS) this.details.delete(this.details.keys().next().value);
       }
-      if (this.selected === hash) this.commitView = this.viewOf(hash, details.files, patch.stdout);
+      if (this.selected === hash) {
+        const chunks = patchChunks(patch.stdout);
+        this.filesView = this.viewOf(hash, details.files.map((f) => ({ ...f, lines: chunks.get(f.path) ?? ["No text diff"] })));
+      }
       cx.notify();
     });
     cx.notify();
@@ -322,10 +314,9 @@ export default class Git extends View {
     return { body: lines.slice(1).join("\n").trim(), committer: committer !== author || committerEmail?.trim() !== email?.trim() ? `${committer} <${committerEmail?.trim()}>` : null, files };
   }
 
-  // The patch's chunks come in git's file order, the same as --name-status lists them.
-  viewOf(hash, files, patch) {
-    const chunks = patchChunks(patch);
-    const { rows: tree, order } = fileTree(files.map((f, i) => ({ ...f, lines: chunks[i] ?? ["No text diff"] })));
+  // Files carrying their diff lines, as the tree to jump from and the rows stacked beside it in the tree's order.
+  viewOf(hash, files) {
+    const { rows: tree, order } = fileTree(files);
     const { rows, starts } = commitRows(order);
     let width = 300;
     for (const row of rows) if (row.text) width = Math.max(width, row.text.length * 7 + 50);
@@ -333,10 +324,10 @@ export default class Git extends View {
   }
 
   jumpTo(file, cx) {
-    const view = this.commitView, i = view?.index.get(file);
+    const view = this.filesView, i = view?.index.get(file);
     if (i === undefined) return;
-    this.commitFile = file.path;
-    this.commitScroll.scroll_to_item(view.starts[i], "top");
+    this.jumped = file.path;
+    this.filesScroll.scroll_to_item(view.starts[i], "top");
     cx.notify();
   }
 
@@ -476,27 +467,7 @@ export default class Git extends View {
         .child(Scrollbar.vertical("graph").viewport_from_layout().absolute().inset_0()));
   }
 
-  fileRow(f, picked, t, onPick, stage) {
-    const parts = f.path.split("/"), name = parts.pop();
-    return h_flex().id(`file-${f.path}`).h(26).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer().when(picked, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => onPick(cx))
-      .when(Boolean(stage), (e) => e.child(div().id(`stage-${f.path}`).w(16).h(16).flex_none().flex().items_center().justify_center().rounded(4).border_1().border_color(f.staged ? t.accent : t.border).text_size(10).text_color(t.accent).cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); stage(cx); }).child(f.staged ? "✓" : "")))
-      .child(div().w(14).text_size(11).text_color(statusColour(f.status, t)).child(f.status))
-      .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().child(name)))
-      .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
-  }
 
-  // A file list scrolling inside a box of its own height that clips it, so the diff below never draws over its last rows.
-  fileList(id, max, rows) {
-    return div().flex_none().h(Math.min(max, rows.length * 26 + 8)).overflow_hidden()
-      .child(v_flex().id(id).size_full().overflow_y_scrollbar().p(4).children(rows));
-  }
-
-  currentFiles(t) {
-    const rows = this.files.map((f) => this.fileRow(f, this.open === f.path, t, (cx) => this.pick(f.path, cx),
-      (cx) => this.act("Stage", f.staged ? (this.hasHead ? ["restore", "--staged", "--", f.path] : ["rm", "--cached", "--", f.path]) : ["add", "--", f.path], cx)));
-    if (this.limited) rows.push(div().h(26).flex_none().px(8).flex().items_center().text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files"));
-    return this.fileList("current-files", 180, rows).border_b(1).border_color(t.border);
-  }
 
   commitDetails(t) {
     const row = this.graph?.rows.find((r) => r.hash === this.selected), info = this.details.get(this.selected);
@@ -530,21 +501,30 @@ export default class Git extends View {
         }));
   }
 
-  // The picked commit the way Review shows a change: its files as a tree to jump from, every diff stacked beside it in the tree's order.
-  commitBody(t) {
-    const view = this.commitView?.hash === this.selected ? this.commitView : null;
+  // The picked commit or Current the way Review shows a change: its files as a tree to jump from, beside every diff stacked in the tree's order, or above them in a narrow pane.
+  filesBody(t) {
+    const view = this.filesView?.hash === this.selected ? this.filesView : null;
     const empty = (text) => div().flex_1().min_h(0).px(12).py(8).text_size(11).text_color(t.dim).child(text);
     if (!view) return empty("Loading files…");
     if (!view.rows.length) return empty("No file changed");
+    const current = view.hash === CURRENT, narrow = this.width > 0 && this.width < SIDE_TREE_MIN_W;
     const counts = (f) => [f.add > 0 && div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`), f.del > 0 && div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)].filter(Boolean);
-    const tree = v_flex().id("commit-tree").w(TREE_W).flex_none().h_full().overflow_y_scrollbar().p(4).border_r(1).border_color(t.border).text_size(12)
-      .children(view.tree.map((r, i) => r.file
-        ? h_flex().id(`tree-${r.file.path}`).h(24).flex_none().pl(8 + r.depth * 12).pr(8).gap(6).items_center().rounded(5).cursor_pointer()
-          .when(this.commitFile === r.file.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).tooltip(r.file.path).on_click((_e, cx) => this.jumpTo(r.file, cx))
-          .child(div().w(10).flex_none().text_size(10.5).text_color(statusColour(r.file.status, t)).child(r.file.status))
-          .child(div().flex_1().min_w(0).truncate().child(r.name))
-          .children(counts(r.file))
-        : div().id(`tree-dir-${i}`).h(24).flex_none().pl(8 + r.depth * 12).pr(8).flex().items_center().text_color(t.dim).child(div().truncate().child(`${r.name}/`))));
+    const stageBox = (f) => div().id(`stage-${f.path}`).w(16).h(16).flex_none().flex().items_center().justify_center().rounded(4).border_1().border_color(f.staged ? t.accent : t.border).text_size(10).text_color(t.accent).cursor_pointer()
+      .tooltip(f.staged ? "Unstage" : "Stage").on_click((_e, cx) => { cx.stop_propagation(); this.stage(f, cx); }).child(f.staged ? "✓" : "");
+    const rows = view.tree.map((r, i) => r.file
+      ? h_flex().id(`tree-${r.file.path}`).h(24).flex_none().pl(8 + r.depth * 12).pr(8).gap(6).items_center().rounded(5).cursor_pointer()
+        .when(this.jumped === r.file.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).tooltip(r.file.path).on_click((_e, cx) => this.jumpTo(r.file, cx))
+        .when(current, (e) => e.child(stageBox(r.file)))
+        .child(div().w(10).flex_none().text_size(10.5).text_color(statusColour(r.file.status, t)).child(r.file.status))
+        .child(div().flex_1().min_w(0).truncate().child(r.name))
+        .children(counts(r.file))
+      : div().id(`tree-dir-${i}`).h(24).flex_none().pl(8 + r.depth * 12).pr(8).flex().items_center().text_color(t.dim).child(div().truncate().child(`${r.name}/`)));
+    if (current && this.limited) rows.push(div().h(24).flex_none().px(8).flex().items_center().text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files"));
+    // A box of its own size clips the scrolling list, so the diffs below a stacked tree never draw over its last rows
+    const list = v_flex().id("files-tree").size_full().overflow_y_scrollbar().p(4).text_size(12).children(rows);
+    const tree = narrow
+      ? div().w_full().flex_none().h(Math.min(STACKED_TREE_MAX_H, rows.length * 24 + 8)).overflow_hidden().border_b(1).border_color(t.border).child(list)
+      : div().w(TREE_W).flex_none().h_full().overflow_hidden().border_r(1).border_color(t.border).child(list);
     const header = (f) => {
       const parts = f.path.split("/"), name = parts.pop();
       return h_flex().w_full().h(FILE_HEADER_H).flex_none().px(12).gap(8).items_center().border_t(1).border_b(1).border_color(t.border).bg(t.chrome)
@@ -553,13 +533,13 @@ export default class Git extends View {
         .child(div().flex_none().text_size(12).font_semibold().text_color(t.foreground).child(name))
         .children(counts(f));
     };
-    return h_flex().flex_1().min_h(0)
+    return (narrow ? v_flex() : h_flex()).flex_1().min_h(0)
       .child(tree)
-      .child(div().flex_1().min_w(0).h_full().relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
-        .child(div().id("commit-diff-x").size_full().overflow_x_scrollbar()
-          .child(div().w_full().min_w(view.width).h_full().child(v_virtual_list("commit-diff", view.rows.length, view.heights, (i) => String(i),
-            (range) => view.rows.slice(range.start, range.end).map((row) => row.kind === "file" ? header(row.file) : this.diffRow(row, t))).size_full().track_scroll(this.commitScroll))))
-        .child(Scrollbar.vertical("commit-diff").viewport_from_layout().absolute().inset_0()));
+      .child(div().flex_1().min_w(0).min_h(0).when(!narrow, (e) => e.h_full()).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
+        .child(div().id("files-diff-x").size_full().overflow_x_scrollbar()
+          .child(div().w_full().min_w(view.width).h_full().child(v_virtual_list("files-diff", view.rows.length, view.heights, (i) => String(i),
+            (range) => view.rows.slice(range.start, range.end).map((row) => row.kind === "file" ? header(row.file) : this.diffRow(row, t))).size_full().track_scroll(this.filesScroll))))
+        .child(Scrollbar.vertical("files-diff").viewport_from_layout().absolute().inset_0()));
   }
 
   diffRow({ kind, number, text }, t) {
@@ -595,7 +575,10 @@ export default class Git extends View {
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     const segment = (id, label, on, onClick) => div().id(id).h(22).px(9).flex().items_center().rounded(5).text_size(11.5).cursor_pointer().when(on, (e) => e.bg(t.raised).border_1().border_color(t.border)).text_color(on ? t.foreground : t.muted).on_click((_e, cx) => onClick(cx)).child(label);
     return v_flex().id("changes").relative().size_full().min_h(0).rounded(4).overflow_hidden().bg(t.chrome).border_1().border_color(t.border).child(div().absolute().top(0).left(20).w(32).h(1).bg(t.accent)).text_color(t.foreground).text_size(13).track_focus(this.handle)
-      .on_size_change((size, cx) => { const h = size.height / (Number(settings().zoom) || 1); if (Math.abs(h - this.height) > 1) { this.height = h; cx.notify(); } })
+      .on_size_change((size, cx) => {
+        const zoom = Number(settings().zoom) || 1, w = size.width / zoom, h = size.height / zoom;
+        if (Math.abs(h - this.height) > 1 || Math.abs(w - this.width) > 1) { this.height = h; this.width = w; cx.notify(); }
+      })
       .on_key_down((e, cx) => {
         if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
         if (e.key === "escape" && this.searching) { this.searching = false; this.searchInput.set_value(""); this.search("", cx); this.handle.focus(); cx.stop_propagation(); cx.notify(); }
@@ -630,13 +613,8 @@ export default class Git extends View {
   // What the picked row shows under the graph: Current's files, diff and commit box, or a commit's details, tree and diffs.
   lowerPane(t, current, enabled) {
     return v_flex().size_full().min_h(0)
-      .when(current, (e) => e.child(this.currentFiles(t)))
-      .when(!current, (e) => e.child(this.commitDetails(t)).child(this.commitBody(t)))
-      .when(current, (e) => e.child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
-        .child(div().id("changes-diff-x").size_full().overflow_x_scrollbar()
-          .child(div().w_full().min_w(this.diffWidth).h_full().child(v_virtual_list("changes-diff", this.rows.length, DIFF_ROW_H, (i) => String(i),
-            (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t))).size_full())))
-        .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())))
+      .when(!current, (e) => e.child(this.commitDetails(t)))
+      .child(this.filesBody(t))
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       .when(current, (e) => e.child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
         .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
