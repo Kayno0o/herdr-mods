@@ -33,6 +33,17 @@ describe('regionsOf', () => {
     expect(regions).toEqual([{ x: 8, y: 8, width: 24, height: 8 }])
   })
 
+  test('boxes a page speckled all over in a few rows, in well under the test\'s time', () => {
+    const dots: [number, number, number, number, number][] = []
+
+    for (let y = 0; y < 900; y += 24) {
+      for (let x = 0; x < 1440; x += 24)
+        dots.push([x, y, 2, 2, 0])
+    }
+
+    expect(regionsOf(picture(1440, 900), picture(1440, 900, dots)).regions.length).toBeLessThanOrEqual(12)
+  })
+
   test('a section that grew is boxed alone, what it pushed down being found lower', () => {
     const before = picture(100, 120, [[0, 0, 100, 20, 0], [0, 80, 100, 10, 100]])
     const after = picture(100, 150, [[0, 0, 100, 20, 0], [0, 40, 100, 30, 50], [0, 110, 100, 10, 100]])

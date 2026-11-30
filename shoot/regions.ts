@@ -10,6 +10,8 @@ export function regionsOf(before: Pixels, after: Pixels, threshold = 32): { regi
   const CELL = 8
   const GAP = 2
   const MAX = 12
+  // past this many boxes the diff is noise all over: rows of boxes first, as the pairwise merge costs the cube of the count
+  const BANDS_FROM = 48
   const grew = after.height - before.height
   const width = Math.min(before.width, after.width)
   const cols = Math.ceil(width / CELL)
@@ -75,6 +77,22 @@ export function regionsOf(before: Pixels, after: Pixels, threshold = 32): { regi
 
     return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y }
   }
+
+  if (regions.length > BANDS_FROM) {
+    const bands: Region[] = []
+
+    for (const region of regions.toSorted((a, b) => a.y - b.y)) {
+      const last = bands.at(-1)
+
+      if (last && region.y <= last.y + last.height + GAP * CELL)
+        bands[bands.length - 1] = union(last, region)
+      else
+        bands.push(region)
+    }
+
+    regions.splice(0, regions.length, ...bands)
+  }
+
   const touch = (a: Region, b: Region) => a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height
   const area = (r: Region) => r.width * r.height
   // the merge to make next: a touching pair first, else past MAX the one adding least area
