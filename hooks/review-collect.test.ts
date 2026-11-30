@@ -65,7 +65,7 @@ describe('review-collect', () => {
 
       expect(kept).toStartWith('earlier\n')
       expect(kept).toContain(`${elsewhere}: `)
-      expect(restarted).toStartWith(`${new Date().getFullYear()}`)
+      expect(restarted).toStartWith(String(new Date().getFullYear()))
       expect(restarted).toContain(`${elsewhere}: `)
     }
     finally {
