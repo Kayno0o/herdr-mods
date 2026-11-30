@@ -88,7 +88,7 @@ export default class Review extends View {
     this.families = new Map(); this.family = null; this.picksSeen = shared(PICKS);
     // Inbox
     this.project = null; this.summary = null; this.itemKey = null; this.commit = null; this.item = null;
-    this.watching = null; this.loading = false; this.again = false; this.pending = 0; this.edits = 0; this.history = false; this.shots = new Map(); this.shot = null; this.shotRoom = { w: 0, h: 0 };
+    this.watching = null; this.loading = false; this.again = false; this.pending = 0; this.edits = 0; this.picks = 0; this.syncError = null; this.history = false; this.shots = new Map(); this.shot = null; this.shotRoom = { w: 0, h: 0 };
     // Working
     this.seen = {}; this.now = null; this.base = "HEAD"; this.statusSeen = null; this.workFiles = [];
     // The diff shown
@@ -119,7 +119,7 @@ export default class Review extends View {
     this.requested = p.at ?? 0;
     this.wantShot = Number.isInteger(p.shot) ? p.shot : null;
     if (p.tab === "working" || p.tab === "inbox") this.tab = p.tab;
-    if (p.item || p.commit) { this.tab = "inbox"; this.itemKey = p.item ?? null; this.commit = p.commit ?? null; this.wanted = p.commit ?? null; }
+    if (p.item || p.commit) { this.picks++; this.tab = "inbox"; this.itemKey = p.item ?? null; this.commit = p.commit ?? null; this.wanted = p.commit ?? null; }
     this.from = p.root ?? null;
     const list = this.claudes();
     this.claude = list.find((a) => a.address === p.from)?.address ?? list.find((a) => a.address === this.claude)?.address ?? list[0]?.address ?? null;
@@ -172,7 +172,8 @@ export default class Review extends View {
     if (this.loading) { this.again = true; return; }
     this.loading = true; this.error = null;
     if (!quiet) { this.busy = "Loading…"; cx.notify(); }
-    const edits = this.edits, stale = () => this.edits !== edits;
+    // an edit or a pick made meanwhile makes the load stale: showing it would undo the one, or bring back the item the other left
+    const edits = this.edits, picks = this.picks, stale = () => this.edits !== edits || this.picks !== picks;
     cx.spawn(async (cx) => {
       try {
         const root = await this.locate();
@@ -192,8 +193,13 @@ export default class Review extends View {
   // Everything is fetched before anything is shown, so a load gone stale on the way leaves the screen as it is.
   async loadInbox(cx, stale) {
     if (this.on) throw new Error("Review inboxes are read on this machine only");
-    // commits made in a terminal or rewritten by a rebase, which the commit hook does not see
-    await cli("sync", "--repo", this.root);
+    // commits made in a terminal or rewritten by a rebase, which the commit hook does not see; the inbox shows what it holds without them
+    // said once per error, not on every reload the watcher asks
+    try { await cli("sync", "--repo", this.root); this.syncError = null; }
+    catch (e) {
+      if (messageOf(e) !== this.syncError) notify({ title: "Review", body: `Commits made outside Claude were not filed: ${messageOf(e)}`, level: "warning" });
+      this.syncError = messageOf(e);
+    }
     let summary;
     try { summary = await cli("inbox", "--repo", this.root); }
     catch (e) {
@@ -298,12 +304,12 @@ export default class Review extends View {
 
   pickItem(key, cx) {
     if (key === this.itemKey && !this.commit) return;
-    this.itemKey = key; this.commit = null;
+    this.picks++; this.itemKey = key; this.commit = null;
     this.reload(cx);
   }
 
   pickCommit(sha, cx) {
-    this.commit = sha;
+    this.picks++; this.commit = sha;
     this.opened = new Set(); this.cursor = 0; this.target = null;
     this.reload(cx);
     this.scroll.scroll_to_item(0);
@@ -669,7 +675,8 @@ export default class Review extends View {
       case "c": this.compose(this.cursor, cx); break;
       case "r": if (inbox) this.readAndNext(cx); break;
       case "n": if (inbox) this.nextNote(cx); break;
-      case "a": if (inbox) this.approve(cx); break;
+      // approves only: a second press must not take it back, the Unapprove button does that
+      case "a": if (inbox && this.item && !this.item.approved) this.approve(cx); break;
       case "s": if (inbox) this.sendNotes(cx); break;
       case "v": this.setState("resolved", cx); break;
       case "x": this.setState("rejected", cx); break;
