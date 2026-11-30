@@ -92,6 +92,10 @@ describe('the known forges', () => {
     })
   })
 
+  test('skips a host it cannot read as an address instead of losing every link', () => {
+    expect(forgeLinks(['https://a b.org', 'https://ex.org:99999', 'forge.example.com'])).toEqual({ 'forge.example.com': 'https://forge.example.com' })
+  })
+
   test('gathers tea, gt, the environment and the config, beside the public kaynooo forge', () => {
     const was = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GITEA_INSTANCE_URL: process.env.GITEA_INSTANCE_URL, GITEA_CLI_HOST: process.env.GITEA_CLI_HOST }
 

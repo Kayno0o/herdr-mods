@@ -26,9 +26,14 @@ export function forgeLinks(written: string[], links: Record<string, string> = {}
 
   for (const host of written) {
     const name = HOSTNAME.exec(host)?.[1]?.toLowerCase()
+    const url = SCHEME.test(host) ? URL.parse(host) : null
 
-    if (name && (!forges[name] || SCHEME.test(host)))
-      forges[name] = SCHEME.test(host) ? new URL(host).origin : `https://${name}`
+    // a login written by hand can hold an address no URL reads, skipped rather than losing every link
+    if (SCHEME.test(host) && !url)
+      continue
+
+    if (name && (!forges[name] || url))
+      forges[name] = url ? url.origin : `https://${name}`
   }
 
   for (const [name, web] of Object.entries(links))

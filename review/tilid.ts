@@ -1,7 +1,7 @@
 // Moves an approved ticket on in Tilid, signed in with the session the Tilid MCP and its TUI share in ~/.tilid_tokens.json.
 import type { Advance } from './config'
 import type { Inbox, Ticket } from './types'
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -40,8 +40,11 @@ async function call<T>(base: string, path: string, session: { cookie: string }, 
 
   if (renewed && renewed !== session.cookie) {
     session.cookie = renewed
-    writeFileSync(tokenFile(), JSON.stringify({ cookie: `${SESSION_COOKIE}=${renewed}` }), { mode: PRIVATE_FILE_MODE })
-    chmodSync(tokenFile(), PRIVATE_FILE_MODE)
+    // the MCP keeps more than the cookie there, and reads the file at any time: merged, then swapped in whole
+    const tmp = `${tokenFile()}.${process.pid}.tmp`
+
+    writeFileSync(tmp, JSON.stringify({ ...JSON.parse(readFileSync(tokenFile(), 'utf8')), cookie: `${SESSION_COOKIE}=${renewed}` }), { mode: PRIVATE_FILE_MODE })
+    renameSync(tmp, tokenFile())
   }
 
   if (response.status === 401)
