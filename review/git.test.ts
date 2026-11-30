@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { commitInfo, git, mainCheckout, netDiff, orphaned, patchId } from './git'
@@ -74,4 +74,11 @@ describe('commits', () => {
     expect(mainCheckout(tree)).toBe(repo.dir)
     rmSync(tree, { recursive: true, force: true })
   })
+})
+
+test('reads a revision starting with a dash as a revision, never as an option of git show', () => {
+  const written = join(repo.dir, 'written.txt')
+
+  expect(() => commitInfo(repo.dir, `--output=${written}`)).toThrow()
+  expect(existsSync(written)).toBe(false)
 })

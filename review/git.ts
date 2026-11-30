@@ -30,7 +30,7 @@ export interface CommitInfo {
 }
 
 export function commitInfo(repo: string, rev: string): CommitInfo {
-  const out = git(repo, ['show', '-s', `--format=%H${FIELD}%ct${FIELD}%P${FIELD}%an${FIELD}%s${FIELD}%b`, `${rev}^{commit}`])
+  const out = git(repo, ['show', '-s', `--format=%H${FIELD}%ct${FIELD}%P${FIELD}%an${FIELD}%s${FIELD}%b`, '--end-of-options', `${rev}^{commit}`])
   const [sha = '', ts = '0', parents = '', author = '', subject = '', ...body] = out.split(FIELD)
 
   return { sha, ts: Number(ts), parents: parents.split(' ').filter(Boolean), author, subject, body: body.join(FIELD).trim() }

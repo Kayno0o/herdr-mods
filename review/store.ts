@@ -18,13 +18,24 @@ const BARE = /\.git$/
 const PART = /^(?:api|client|front|back)$/i
 
 export const reviewsDir = () => process.env.HERDR_REVIEWS || join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'herdr-mods', 'reviews')
+const PROJECT_NAME = /^[\w.-]+$/
+
 export const projectDir = (project: string) => join(reviewsDir(), project)
+
+// A project names a folder of the inboxes' own: a name given to the CLI never reaches outside it.
+function inboxDir(project: string): string {
+  if (!PROJECT_NAME.test(project) || project === '.' || project === '..')
+    throw new Error(`${project} is no project name`)
+
+  return projectDir(project)
+}
+
 export const shotsDir = (project: string) => join(projectDir(project), 'shots')
 // An item's scenario for `review shoot`, named after the ticket number or the loose commit's sha.
 export const scenarioFile = (project: string, item: string) => join(projectDir(project), 'scenarios', `${item.replace('#', '')}.ts`)
 // A new name on every capture, since the Review tab copies each shot file once and would keep showing the old one.
 export const shotName = (id: string, side: 'before' | 'after', extension: string) => `${id}-${side}-${Date.now().toString(36)}${extension}`
-const inboxFile = (project: string) => join(projectDir(project), 'inbox.json')
+const inboxFile = (project: string) => join(inboxDir(project), 'inbox.json')
 
 export const slug = (text: string) => text.toLowerCase().replace(SLUG, '-').replace(EDGES, '')
 
@@ -84,10 +95,10 @@ export function load(project: string): Inbox | null {
 }
 
 function lock(project: string): () => void {
-  const dir = join(projectDir(project), '.lock')
+  const dir = join(inboxDir(project), '.lock')
   const until = Date.now() + LOCK_WAIT_MS
 
-  mkdirSync(projectDir(project), { recursive: true })
+  mkdirSync(inboxDir(project), { recursive: true })
 
   for (;;) {
     try {

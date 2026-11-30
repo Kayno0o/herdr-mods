@@ -264,6 +264,11 @@ describe('the CLI', () => {
     expect(existsSync(join(shotsDir('checked'), held.before!))).toBe(true)
   })
 
+  test('refuses a project name that would reach outside the inboxes folder', () => {
+    expect(() => update('../outside', () => null)).toThrow('../outside is no project name')
+    expect(existsSync(join(reviews, '..', 'outside'))).toBe(false)
+  })
+
   test('names the inbox file that holds no JSON', () => {
     writeFileSync(join(reviews, 'checked', 'inbox.json'), '{"project": "checked", ')
 
