@@ -92,7 +92,8 @@ export default class Git extends View {
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.clear();
     this.refresh(cx);
-    cx.timer.every(10000, (cx) => this.refresh(cx));
+    // the folder watch redraws a local repo; the timer covers a remote machine, and a local one whose watch failed
+    cx.timer.every(10000, (cx) => { if (this.on || !this.watched.size) this.refresh(cx); });
   }
 
   get graphSettings() { return { scope: "all", remotes: true, ...(shared(SETTINGS) ?? {}) }; }
