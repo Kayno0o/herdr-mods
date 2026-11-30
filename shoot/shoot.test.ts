@@ -156,3 +156,38 @@ test('a shot\'s masked parts, a clock or a random id, come out the same on both 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a run that fails says why, even when putting the stack back fails after it', async () => {
+  const reviews = mkdtempSync(join(tmpdir(), 'review-shoot-'))
+  const config = mkdtempSync(join(tmpdir(), 'review-shoot-config-'))
+  const repo = makeRepo('app')
+  const was = { HERDR_REVIEWS: process.env.HERDR_REVIEWS, HERDR_MODS_CONFIG: process.env.HERDR_MODS_CONFIG }
+
+  process.env.HERDR_REVIEWS = reviews
+  process.env.HERDR_MODS_CONFIG = config
+
+  try {
+    repo.commit('chore: base', { 'a.ts': '1\n' })
+    git(repo.dir, ['checkout', '-q', '-b', 'topic'])
+    addCommit(repo.dir, repo.commit('feat: a\n\n#7 - [UC] Seven', { 'a.ts': '2\n' }))
+    mkdirSync(dirname(scenarioFile('app', '#7')), { recursive: true })
+    writeFileSync(scenarioFile('app', '#7'), 'export default { shots: [{ label: "one", route: "/" }] }\n')
+    mkdirSync(join(config, 'presets'))
+    // the login breaks the branch the stack is on, so going back to it fails too
+    writeFileSync(join(config, 'presets', 'app.ts'), `export default { url: () => "https://app.test", hooks: [], settle: 0, login: () => { Bun.spawnSync(["git", "-C", ${JSON.stringify(repo.dir)}, "update-ref", "-d", "refs/heads/topic"]); throw new Error("login refused") } }\n`)
+
+    await expect(shoot('app', '7', { stack: dirname(repo.dir) })).rejects.toThrow('login refused')
+  }
+  finally {
+    for (const [key, value] of Object.entries(was)) {
+      if (value === undefined)
+        delete process.env[key]
+      else
+        process.env[key] = value
+    }
+
+    repo.cleanup()
+    rmSync(reviews, { recursive: true, force: true })
+    rmSync(config, { recursive: true, force: true })
+  }
+})

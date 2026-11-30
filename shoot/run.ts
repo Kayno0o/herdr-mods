@@ -3,7 +3,7 @@ import type { Browser, BrowserContext, Page } from 'playwright-core'
 import type { Inbox, Region, Shot } from '../review/types'
 import type { State } from './plan'
 import type { Preset, Scenario, ScenarioShot, ShotSide } from './types'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -35,35 +35,28 @@ const MASK_COLOUR = '#d4d4d8'
 const ATTEMPTS = 3
 const STEP_TIMEOUT = 20_000
 const LOAD_TIMEOUT = 60_000
-const ENV_LINE = /^([A-Z_]\w*)=(.*)$/
-const QUOTED = /^(["'])(.*)\1$/
+// a hook hung on a prompt or a dead service would otherwise hold the run, the browser open, for good
+const HOOK_TIMEOUT_MS = 15 * 60_000
 const SIDES: ShotSide[] = ['before', 'after']
 const TRAILING_SLASH = /\/$/
 
 type Auth = Awaited<ReturnType<BrowserContext['storageState']>>
 
-// The stack accounts the presets log in with live in the .env beside them, whatever folder the CLI runs from.
+// The stack accounts the presets log in with live in the .env beside them, whatever folder the CLI runs from; a variable already set wins.
 function loadEnv() {
   const file = join(configDir(), '.env')
 
-  if (!existsSync(file))
-    return
-
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    const [, key, value] = ENV_LINE.exec(line) ?? []
-
-    if (key && process.env[key] === undefined)
-      process.env[key] = value!.trim().replace(QUOTED, '$2')
-  }
+  if (existsSync(file))
+    process.loadEnvFile(file)
 }
 
 async function shell(command: string, cwd: string) {
   console.log(`    $ ${command}`)
 
-  const child = Bun.spawn(['sh', '-c', command], { cwd, stdout: 'inherit', stderr: 'inherit' })
+  const child = Bun.spawn(['sh', '-c', command], { cwd, stdout: 'inherit', stderr: 'inherit', timeout: HOOK_TIMEOUT_MS })
 
   if (await child.exited !== 0)
-    throw new Error(`${command}: exit ${child.exitCode}`)
+    throw new Error(`${command}: ${child.signalCode ? `killed by ${child.signalCode}, after ${HOOK_TIMEOUT_MS / 60_000} minutes at most` : `exit ${child.exitCode}`}`)
 }
 
 // Whether the page shows nothing at all: a load that died half way still passes the steps of a scenario that waits on nothing.
@@ -259,8 +252,28 @@ export async function shoot(project: string, ref: string, options: ShootOptions)
 
   mkdirSync(shotsDir(project), { recursive: true })
 
+  if (preset.hooks.length)
+    console.log(`the stack's repos move, and the hooks their changes call for run (${[...new Set(preset.hooks.map(hook => hook.run))].join(', ')}): what they migrate is not rolled back`)
+
+  // Ctrl-C stops at the next step and still puts the stack back; a second one quits at once.
+  let stopped = false
+  const stop = () => {
+    if (stopped)
+      process.exit(130)
+
+    stopped = true
+    console.log('stopping: the stack goes back where it was, Ctrl-C again to quit at once')
+  }
+  const goOn = () => {
+    if (stopped)
+      throw new Error('stopped')
+  }
+
+  process.on('SIGINT', stop)
+
   // A reused HTTP/2 connection to the stack resets module loads after a few pages, and the page never hydrates: HTTP/1.1 opens a connection per request in flight instead.
   const recorded = new Set<Planned>()
+  let failure: Error | null = null
   const browser = await chromium.launch({ headless: !options.headed, args: ['--disable-http2'] })
 
   try {
@@ -273,10 +286,12 @@ export async function shoot(project: string, ref: string, options: ShootOptions)
     await login.close()
 
     for (const side of SIDES) {
+      goOn()
       await checkout(stack, preset, dirs, current, states[side], shell)
       await Bun.sleep(preset.settle)
 
       for (const planned of plan) {
+        goOn()
         const error = await capture(browser, preset, auth, url, join(shotsDir(project), planned.files[side]), planned.entry, side)
 
         if (error)
@@ -285,6 +300,7 @@ export async function shoot(project: string, ref: string, options: ShootOptions)
     }
 
     for (const planned of plan) {
+      goOn()
       const [before, after] = SIDES.map(side => join(shotsDir(project), planned.files[side]))
 
       // a failed capture or a video has nothing to compare
@@ -296,6 +312,9 @@ export async function shoot(project: string, ref: string, options: ShootOptions)
       console.log(`${planned.id} ${planned.entry.label}: ${planned.errors.length ? `failed: ${planned.errors.join(' | ')}` : 'ok'}`)
     }
   }
+  catch (error) {
+    failure = error as Error
+  }
   finally {
     await browser.close()
 
@@ -304,10 +323,27 @@ export async function shoot(project: string, ref: string, options: ShootOptions)
       for (const side of SIDES)
         rmSync(join(shotsDir(project), planned.files[side]), { force: true })
     }
-
-    if (!options.keep)
-      await restore(stack, preset, dirs, current, originals, shell)
   }
+
+  if (!options.keep) {
+    try {
+      await restore(stack, preset, dirs, current, originals, shell)
+    }
+    catch (error) {
+      const where = `the stack stays on ${describe(current)}, it was on ${describe(originals)}: ${(error as Error).message}`
+
+      // the error that stopped the run stays the one thrown; this one only says where the stack was left
+      if (failure)
+        console.error(where)
+      else
+        failure = new Error(where)
+    }
+  }
+
+  process.off('SIGINT', stop)
+
+  if (failure)
+    throw failure
 
   const failures = plan.filter(planned => planned.errors.length).length
   const page = writeCompare(load(project)!, item.key, itemTitle(item))
