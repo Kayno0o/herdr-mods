@@ -3,6 +3,7 @@
   "type": "module",
   "private": true,
   "description": "Herdr mods to share: the git graph Changes panel and the Review tab for agents' work and reviews",
+  "license": "MIT",
   "exports": {
     "./shoot/types": "./shoot/types.ts"
   },
