@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle, TextView } from "gpui-base";
-import { agents, panes, spaces, focused, exec, hc, home, appHome, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, closeOverlay, nextCommand, run, notify } from "herdr";
+import { agents, panes, spaces, focused, exec, hc, home, appHome, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, nextCommand, run, notify } from "herdr";
 import { briefTargets, buildList, heightOf, columnsOf, wrapLine, singleSide, ROW_H, WRAP_H, CODE_SIZE, LIST_MAX, nextUnread, nextOpenNote, noteLines, splitFiles, daysLabel, commentText, SNAPSHOT, claudeFor, PROMPTS, tildePath, fileJump, railGroups, railOrder, traceMap, viewOf } from "./model.js";
 import { BUN, CLI, REVIEWS } from "./paths.js";
 import { PICKS, folderOf, pickRepo, repoName } from "./repos.js";
@@ -33,6 +33,7 @@ const fail = (e) => notify({ title: "Review", body: messageOf(e), level: "error"
 const statusColour = (f, t) => f.status === "added" ? t.ansi2 : f.status === "deleted" ? t.ansi1 : f.status === "renamed" ? t.ansi5 : t.accent;
 const PNG_SIZE = /(\d+) x (\d+)/;
 const TICKET_PREFIX = /^#\d+ - /;
+const WATCH_RETRY_MS = 5000;
 
 // An image has no aspect-ratio style, so a shot is sized from its own pixels to fit the room.
 function fitted(shot, width, height) {
@@ -61,12 +62,15 @@ async function readText(path) {
   try { return await readTextFile(path); } catch { return null; }
 }
 
+// What each item looked like when last opened; a file cut short by a crash starts over rather than breaking the tab.
+function parseSeen(text) {
+  try { return JSON.parse(text ?? "{}"); } catch { return {}; }
+}
+
 export default class Review extends View {
   // init is handed no props: props() holds what the layout or tab.new passed.
   init(_props, cx) {
     const p = props() ?? {};
-    // A window left from when the view was an overlay: nothing draws in it anymore, so it closes.
-    if (p.overlay) { closeOverlay(p.overlay); return; }
     if (!p.view) {
       cx.spawn(async () => {
         for (;;) {
@@ -88,7 +92,7 @@ export default class Review extends View {
     this.families = new Map(); this.family = null; this.picksSeen = shared(PICKS);
     // Inbox
     this.project = null; this.summary = null; this.itemKey = null; this.commit = null; this.item = null;
-    this.watching = null; this.loading = false; this.again = false; this.pending = 0; this.edits = 0; this.picks = 0; this.syncError = null; this.history = false; this.shots = new Map(); this.shot = null; this.shotRoom = { w: 0, h: 0 };
+    this.watching = null; this.loading = false; this.again = false; this.pending = 0; this.edits = 0; this.picks = 0; this.syncError = null; this.dropArmed = null; this.history = false; this.shots = new Map(); this.shot = null; this.shotRoom = { w: 0, h: 0 };
     // Working
     this.seen = {}; this.now = null; this.base = "HEAD"; this.statusSeen = null; this.workFiles = [];
     // The diff shown
@@ -108,7 +112,7 @@ export default class Review extends View {
       for (;;) if (await nextCommand() === "focus") { this.h.focus(); cx.notify(); }
     });
     cx.spawn(async (cx) => {
-      this.seen = JSON.parse(await readText(`${STATE_DIR()}/seen.json`) ?? "{}");
+      this.seen = parseSeen(await readText(`${STATE_DIR()}/seen.json`));
       this.h.focus();
       this.reload(cx);
     });
@@ -177,11 +181,11 @@ export default class Review extends View {
     cx.spawn(async (cx) => {
       try {
         const root = await this.locate();
-        if (!root) { this.error = "No git repository here"; this.show([]); return; }
+        if (!root) { this.error = "No git repository here"; this.summary = null; this.item = null; this.project = null; this.watching = null; this.show([]); return; }
         this.root = root;
         this.followRepo();
         if (this.tab === "working") await this.loadWorking();
-        else await this.loadInbox(cx, stale);
+        else await this.loadInbox(cx, stale, quiet);
       } catch (e) { this.error = messageOf(e); }
       finally {
         this.busy = null; this.loading = false; cx.notify();
@@ -191,20 +195,23 @@ export default class Review extends View {
   }
 
   // Everything is fetched before anything is shown, so a load gone stale on the way leaves the screen as it is.
-  async loadInbox(cx, stale) {
+  async loadInbox(cx, stale, quiet) {
     if (this.on) throw new Error("Review inboxes are read on this machine only");
-    // commits made in a terminal or rewritten by a rebase, which the commit hook does not see; the inbox shows what it holds without them
-    // said once per error, not on every reload the watcher asks
-    try { await cli("sync", "--repo", this.root); this.syncError = null; }
-    catch (e) {
-      if (messageOf(e) !== this.syncError) notify({ title: "Review", body: `Commits made outside Claude were not filed: ${messageOf(e)}`, level: "warning" });
-      this.syncError = messageOf(e);
+    // commits made in a terminal or rewritten by a rebase, which the commit hook does not see; the inbox shows what it holds without them.
+    // Quiet reloads (the watcher, a write landing) skip it: they follow the inbox's own changes, not the repo's.
+    if (!quiet) {
+      try { await cli("sync", "--repo", this.root); this.syncError = null; }
+      catch (e) {
+        if (messageOf(e) !== this.syncError) notify({ title: "Review", body: `Commits made outside Claude were not filed: ${messageOf(e)}`, level: "warning" });
+        this.syncError = messageOf(e);
+      }
     }
     // null: no commit of this repo filed yet
     const summary = await cli("inbox", "--repo", this.root);
     if (!summary) {
       if (stale()) return;
       this.summary = null; this.project = null; this.item = null; this.wantShot = null; this.show([]);
+      this.watch(cx);
       return;
     }
     const items = summary.items, project = summary.project;
@@ -250,18 +257,23 @@ export default class Review extends View {
     });
   }
 
-  // An agent writing notes, prose or shots redraws the tab as it lands.
+  // An agent writing notes, prose or shots redraws the tab as it lands; with no inbox yet, the whole store is watched for the first one.
+  // A watch the host rejects is tried again a little later rather than left dead.
   watch(cx) {
-    const project = this.project;
-    if (!REVIEWS || this.watching === project) return;
-    this.watching = project;
+    if (!REVIEWS) return;
+    const folder = this.project ? `${REVIEWS}/${this.project}` : REVIEWS;
+    if (this.watching === folder) return;
+    this.watching = folder;
     cx.spawn(async (cx) => {
-      try {
-        while (this.watching === project) {
-          await watchFolder(`${REVIEWS}/${project}`);
-          if (this.watching === project && this.tab === "inbox") this.reload(cx, true);
+      while (this.watching === folder) {
+        try {
+          if (folder === REVIEWS) await exec("mkdir", ["-p", REVIEWS]);
+          await watchFolder(folder);
+          if (this.watching === folder && this.tab === "inbox") this.reload(cx, true);
+        } catch {
+          await new Promise((done) => this.async.timer.after(WATCH_RETRY_MS, () => done()));
         }
-      } catch { if (this.watching === project) this.watching = null; }
+      }
     });
   }
 
@@ -530,12 +542,20 @@ export default class Review extends View {
     this.write(() => cli("state", this.project, state, note.id), cx);
   }
 
+  // d twice: one stray key must not delete a note, a Claude's included; the Delete button deletes at once.
+  dropKey(cx) {
+    const note = this.note();
+    if (!note) return;
+    if (this.dropArmed === note.id) { this.dropArmed = null; this.dropNote(cx); return; }
+    this.dropArmed = note.id; cx.notify();
+  }
+
   dropNote(cx) {
     const note = this.note();
     if (!note) return;
     this.picked = null;
     this.item.notes = this.item.notes.filter((n) => n !== note);
-    this.show(this.files, this.notes.filter((n) => n !== note));
+    this.show(this.files, this.notes.filter((n) => n !== note), this.item.trace ?? []);
     this.tally(); cx.notify();
     this.write(() => cli("drop", this.project, note.id), cx);
   }
@@ -626,7 +646,7 @@ export default class Review extends View {
       try {
         await exec("mkdir", ["-p", STATE_DIR()]);
         const file = `${STATE_DIR()}/seen.json`, before = await readTextFile(file);
-        this.seen = { ...JSON.parse(before ?? "{}"), [key]: tree };
+        this.seen = { ...parseSeen(before), [key]: tree };
         await writeTextFile(file, JSON.stringify(this.seen, null, 1), before);
         this.reload(cx);
       } catch (e) { fail(e); }
@@ -650,6 +670,8 @@ export default class Review extends View {
 
   key(e, cx) {
     const k = e.keystroke;
+    // a d waiting for its second press is let go by any other key
+    if (k !== "d" && this.dropArmed) { this.dropArmed = null; cx.notify(); }
     if (k === "escape") {
       if (this.target) this.closeComposer(cx);
       else if (this.shot) { this.shot = null; cx.notify(); }
@@ -679,7 +701,7 @@ export default class Review extends View {
       case "s": if (inbox) this.sendNotes(cx); break;
       case "v": this.setState("resolved", cx); break;
       case "x": this.setState("rejected", cx); break;
-      case "d": this.dropNote(cx); break;
+      case "d": this.dropKey(cx); break;
       default: return;
     }
   }
@@ -1233,7 +1255,7 @@ export default class Review extends View {
   footerKeys() {
     if (this.shot) return [["← →", "screen"], ...this.item?.shots.find((s) => s.id === this.shot.id)?.regions?.length ? [["d D", "change"]] : [], ["b", "before, after"], ["m", "side by side"], ["esc", "back to the diff"]];
     if (this.target) return [["enter", "add"], ["esc", "cancel"]];
-    if (this.picked) return [["v", "resolve"], ["x", "reject"], ["d", "delete"], ["n", "next note"], ["esc", "close"]];
+    if (this.picked) return [["v", "resolve"], ["x", "reject"], this.dropArmed === this.picked ? ["d", "again to delete"] : ["d", "delete"], ["n", "next note"], ["esc", "close"]];
     const move = [["j k", "line"], ["J K", "file"]];
     if (this.tab === "working") return [...move, ["enter", "open"], ["c", "comment"]];
     const next = this.reqPick && this.list[this.cursor]?.kind === "hunk" ? [["enter", "next hunk"]] : [];

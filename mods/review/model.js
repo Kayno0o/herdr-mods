@@ -12,10 +12,10 @@ export const CODE_SIZE = 12;
 const CHAR_W = CODE_SIZE * 0.6;
 // the cursor bar, the line number and the +/- sign before a line's text, then a margin after it
 const GUTTER = 3 + 46 + 12 + 8;
-export const FILE_H = 40;
+const FILE_H = 40;
 // the most rows the diff's virtual list takes: past it, files show one at a time
 export const LIST_MAX = 10000;
-export const HUNK_H = 28;
+const HUNK_H = 28;
 // a note card's margins, padding, border and author line
 const NOTE_HEAD_H = 46;
 const NOTE_LINE_H = 18;
@@ -98,7 +98,7 @@ export function noteLines(body) {
   return lines.length > NOTE_LINES ? [...lines.slice(0, NOTE_LINES - 1), `${lines[NOTE_LINES - 1]}…`] : lines;
 }
 
-export const noteHeight = (note) => NOTE_HEAD_H + NOTE_LINE_H * noteLines(note.body).length;
+const noteHeight = (note) => NOTE_HEAD_H + NOTE_LINE_H * noteLines(note.body).length;
 
 // How many characters fit on a line of a diff `width` wide: side by side, or in one column for a file only added or only deleted.
 export function columnsOf(width) {
