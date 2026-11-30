@@ -255,11 +255,15 @@ export async function shoot(project: string, ref: string, options: ShootOptions)
   if (preset.hooks.length)
     console.log(`the stack's repos move, and the hooks their changes call for run (${[...new Set(preset.hooks.map(hook => hook.run))].join(', ')}): what they migrate is not rolled back`)
 
-  // Ctrl-C stops at the next step and still puts the stack back; a second one quits at once.
+  // Ctrl-C stops at the next step and still puts the stack back; a second one closes the browser, detached from the terminal, and quits.
   let stopped = false
+  let closeBrowser: () => Promise<void> = () => Promise.resolve()
   const stop = () => {
-    if (stopped)
-      process.exit(130)
+    if (stopped) {
+      void closeBrowser().finally(() => process.exit(130))
+
+      return
+    }
 
     stopped = true
     console.log('stopping: the stack goes back where it was, Ctrl-C again to quit at once')
@@ -274,7 +278,10 @@ export async function shoot(project: string, ref: string, options: ShootOptions)
   // A reused HTTP/2 connection to the stack resets module loads after a few pages, and the page never hydrates: HTTP/1.1 opens a connection per request in flight instead.
   const recorded = new Set<Planned>()
   let failure: Error | null = null
-  const browser = await chromium.launch({ headless: !options.headed, args: ['--disable-http2'] })
+  // handleSIGINT off: Playwright's own handler would close the browser and exit before the stack is put back
+  const browser = await chromium.launch({ headless: !options.headed, args: ['--disable-http2'], handleSIGINT: false })
+
+  closeBrowser = () => browser.close()
 
   try {
     const login = await browser.newContext({ ignoreHTTPSErrors: true, ...preset.locale && { locale: preset.locale }, viewport: VIEWPORT })

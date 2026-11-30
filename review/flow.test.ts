@@ -7,7 +7,7 @@ import { cacheDir, sweepCache } from './cache'
 import { lineOf, renderView, textAt } from './format'
 import { git } from './git'
 import { markRead } from './inbox'
-import { load, shotsDir, update } from './store'
+import { load, projects, shotsDir, update } from './store'
 import { makeRepo } from './testing'
 import { summary, view } from './view'
 
@@ -281,6 +281,17 @@ describe('the CLI', () => {
     expect(existsSync(join(reviews, '..', 'outside'))).toBe(false)
   })
 
+  test('lists the projects, past a folder put there by hand under a name no project takes', () => {
+    mkdirSync(join(reviews, 'my notes'))
+    writeFileSync(join(reviews, 'my notes', 'inbox.json'), '{}')
+
+    try {
+      expect(projects()).toContain('checked')
+      expect(projects()).not.toContain('my notes')
+    }
+    finally { rmSync(join(reviews, 'my notes'), { recursive: true, force: true }) }
+  })
+
   test('names the inbox file that holds no JSON', () => {
     writeFileSync(join(reviews, 'checked', 'inbox.json'), '{"project": "checked", ')
 
@@ -316,6 +327,7 @@ describe('the cache sweep', () => {
     sweepCache()
 
     expect([existsSync(old), existsSync(recent), existsSync(object)]).toEqual([false, true, false])
+    expect([existsSync(join(cacheDir(), 'objects', '0123')), existsSync(join(cacheDir(), 'diffs'))]).toEqual([false, true])
   })
 
   test('sweeps at most once a day', () => {
@@ -330,6 +342,26 @@ describe('the cache sweep', () => {
     sweepCache()
 
     expect([keptRightAfter, existsSync(old)]).toEqual([true, true])
+  })
+
+  test('a sweep that fails leaves the diff computed', () => {
+    const other = makeRepo('unswept')
+    // a folder where the sweep's marker goes: writing it fails
+    const marker = join(cacheDir(), '.swept')
+
+    try {
+      rmSync(marker, { force: true })
+      mkdirSync(marker, { recursive: true })
+      aged(marker, 2)
+      other.commit('chore: base', { 'a.ts': 'one\n' })
+      addCommit(other.dir, other.commit('feat: a\n\n#42 - [A] A', { 'a.ts': 'ONE\n' }))
+
+      expect(view(load('unswept')!, '42').files.map(f => [f.path, f.added, f.removed])).toEqual([['a.ts', 1, 1]])
+    }
+    finally {
+      rmSync(marker, { recursive: true, force: true })
+      other.cleanup()
+    }
   })
 
   test('computing a diff sweeps the cache, and a cached diff still looked at stays', () => {

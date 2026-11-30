@@ -304,7 +304,7 @@ const commands: Record<string, () => void | Promise<void>> = {
     if (!flags.label)
       throw new Error('a shot needs --label')
 
-    const shot = update(project!, (inbox) => {
+    const { shot, replaced } = update(project!, (inbox) => {
       const key = findItem(inbox, item!).key
       const held = inbox.shots.find(s => s.item === key && s.label === flags.label)
       const id = held?.id ?? nextShotId(inbox)
@@ -336,15 +336,14 @@ const commands: Record<string, () => void | Promise<void>> = {
 
       const next = { id, item: key, label: flags.label!, route: flags.route ?? held?.route ?? null, before: pictures.before ?? held?.before ?? null, after: pictures.after ?? held?.after ?? null }
 
-      for (const side of ['before', 'after'] as const) {
-        if (held?.[side] && held[side] !== next[side])
-          rmSync(join(shotsDir(project!), held[side]), { force: true })
-      }
-
       inbox.shots = [...inbox.shots.filter(s => s !== held), next]
 
-      return next
+      return { shot: next, replaced: (['before', 'after'] as const).map(side => held?.[side] !== next[side] ? held?.[side] : null).filter(Boolean) as string[] }
     })
+
+    // the old pictures go once the inbox naming the new ones is written
+    for (const name of replaced)
+      rmSync(join(shotsDir(project!), name), { force: true })
 
     const inbox = inboxOf(project!)
     const page = writeCompare(inbox, shot.item, itemTitle(findItem(inbox, shot.item)))

@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { addCommit, syncRepo } from '../review/add'
+import { addCommit, MergeCommit, syncRepo } from '../review/add'
 import { reviewsDir } from '../review/store'
 
 interface Job { shas: string[], dirs: string[], terminal: string | null }
@@ -70,18 +70,25 @@ function locate(sha: string, dirs: string[], now: number): { sha: string, repo: 
 }
 
 // What the detached collector could not file, as nothing shows its output: beside the inboxes, started over past 256 KB.
+// A log that cannot be written is let go: the next commit or folder still gets filed.
 export const collectLog = () => join(dirname(reviewsDir()), 'collect.log')
 
 function logFailure(what: string, error: unknown) {
-  const file = collectLog()
-  const line = `${new Date().toISOString()} ${what}: ${error instanceof Error ? error.message : String(error)}\n`
+  if (error instanceof MergeCommit)
+    return
 
-  mkdirSync(dirname(file), { recursive: true })
+  try {
+    const file = collectLog()
+    const line = `${new Date().toISOString()} ${what}: ${error instanceof Error ? error.message : String(error)}\n`
 
-  if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_MAX_BYTES)
-    writeFileSync(file, line)
-  else
-    appendFileSync(file, line)
+    mkdirSync(dirname(file), { recursive: true })
+
+    if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_MAX_BYTES)
+      writeFileSync(file, line)
+    else
+      appendFileSync(file, line)
+  }
+  catch {}
 }
 
 /** The detached half: files each printed commit, oldest first, with the terminal that made it, then whatever else each folder's branch has unpushed; a merge or a commit that can't be read is skipped. */

@@ -96,7 +96,7 @@ export default class Git extends View {
     this.clear();
     this.refresh(cx);
     // the folder watch redraws a local repo; the timer covers a remote machine, and a local one whose watch failed
-    cx.timer.every(10000, (cx) => { if (this.on || !this.watched.size) this.refresh(cx); });
+    cx.timer.every(10000, (cx) => { if (this.on || this.watched.size < this.watchWanted) this.refresh(cx); });
   }
 
   get graphSettings() { return { scope: "all", remotes: true, ...(shared(SETTINGS) ?? {}) }; }
@@ -104,6 +104,7 @@ export default class Git extends View {
   // The work tree and, for a linked worktree, the main checkout's git folder where the refs live: a commit, checkout or fetch made anywhere redraws the graph.
   watch(folders, cx) {
     if (this.on) return;
+    this.watchWanted = folders.length;
     for (const folder of folders) {
       if (this.watched.has(folder)) continue;
       this.watched.add(folder);
@@ -169,9 +170,10 @@ export default class Git extends View {
           git(["branch", "--show-current"]), git(["branch", "--format=%(refname:short)"]), git(["rev-list", "--left-right", "--count", "@{u}...HEAD"]), git(["remote"]),
           hasHead ? git(logArgs({ scope, remotes, limit, query })) : Promise.resolve({ code: 0, stdout: "", stderr: "" }),
         ]);
-        // a search or scope changed meanwhile: its own refresh follows this one, and these results would show a moment as its
+        // a search or scope changed meanwhile (here, or by another copy through the shared settings): these results would show a moment as its, so the refresh runs again
         const asked = this.graphSettings;
-        if (key() !== context || this.query !== query || asked.scope !== scope || asked.remotes !== remotes) return;
+        if (key() !== context) return;
+        if (this.query !== query || asked.scope !== scope || asked.remotes !== remotes) { this.again = true; return; }
         if (log.code !== 0) throw new Error(log.stderr);
         const [behind, ahead] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
         const { commits, more, partial } = parseLog(log.stdout, limit, query);
@@ -236,7 +238,7 @@ export default class Git extends View {
 
   // Forgets the repo shown: its files, branch, graph, selection and the diff open.
   clear() {
-    this.root = null; this.on = null; this.family = null; this.files = []; this.watched = new Set(); this.limited = false;
+    this.root = null; this.on = null; this.family = null; this.files = []; this.watched = new Set(); this.watchWanted = 0; this.limited = false;
     this.branch = null; this.branches = []; this.remotes = []; this.behind = 0; this.ahead = 0; this.hasUpstream = false; this.picking = false;
     this.graph = null; this.more = false; this.headHash = null; this.selected = null; this.details = new Map(); this.jumped = null; this.filesView = null;
   }

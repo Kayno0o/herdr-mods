@@ -16,15 +16,17 @@ const EDGES = /^-|-$/g
 const BARE = /\.git$/
 // a project split into `api` and `client` checkouts is named by the folder holding them
 const PART = /^(?:api|client|front|back)$/i
+const PROJECT_NAME = /^[\w.-]+$/
 
 export const reviewsDir = () => process.env.HERDR_REVIEWS || join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'herdr-mods', 'reviews')
-const PROJECT_NAME = /^[\w.-]+$/
 
 export const projectDir = (project: string) => join(reviewsDir(), project)
 
 // A project names a folder of the inboxes' own: a name given to the CLI never reaches outside it.
+const isProjectName = (name: string) => PROJECT_NAME.test(name) && name !== '.' && name !== '..'
+
 function inboxDir(project: string): string {
-  if (!PROJECT_NAME.test(project) || project === '.' || project === '..')
+  if (!isProjectName(project))
     throw new Error(`${project} is no project name`)
 
   return projectDir(project)
@@ -77,7 +79,8 @@ export function locate(dir: string): Located {
 export function projects(): string[] {
   const dir = reviewsDir()
 
-  return existsSync(dir) ? readdirSync(dir).filter(name => existsSync(inboxFile(name))) : []
+  // a folder put there by hand under a name no project takes is left out rather than failing the list
+  return existsSync(dir) ? readdirSync(dir).filter(name => isProjectName(name) && existsSync(inboxFile(name))) : []
 }
 
 export function load(project: string): Inbox | null {

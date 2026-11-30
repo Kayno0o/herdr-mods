@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
@@ -44,6 +44,55 @@ describe('review-collect', () => {
       delete process.env.HERDR_REVIEWS
       repo.cleanup()
       rmSync(reviews, { recursive: true, force: true })
+    }
+  })
+
+  test('a log it cannot write never stops it filing the next folder', () => {
+    const repo = makeRepo('logless')
+    const data = mkdtempSync(join(tmpdir(), 'review-collect-'))
+    const elsewhere = mkdtempSync(join(tmpdir(), 'not-a-repo-'))
+
+    try {
+      process.env.HERDR_REVIEWS = join(data, 'reviews')
+      // a folder where the log goes: writing it fails
+      mkdirSync(collectLog(), { recursive: true })
+      const sha = repo.commit('feat: first', { a: '1' })
+
+      collect({ shas: [], dirs: [elsewhere, repo.dir], terminal: null })
+
+      expect(load('logless')!.commits.map(c => c.sha)).toEqual([sha])
+    }
+    finally {
+      delete process.env.HERDR_REVIEWS
+      repo.cleanup()
+      rmSync(data, { recursive: true, force: true })
+      rmSync(elsewhere, { recursive: true, force: true })
+    }
+  })
+
+  test('a merge is skipped without a line in the log', () => {
+    const repo = makeRepo('merged')
+    const data = mkdtempSync(join(tmpdir(), 'review-collect-'))
+    const git = (...args: string[]) => Bun.spawnSync(['git', '-C', repo.dir, ...args]).stdout.toString().trim()
+
+    try {
+      repo.commit('chore: base', { a: '1' })
+      git('switch', '-q', '-c', 'side')
+      repo.commit('feat: side', { b: '1' })
+      git('switch', '-q', 'main')
+      repo.commit('feat: main', { c: '1' })
+      git('merge', '-q', '--no-edit', 'side')
+      process.env.HERDR_REVIEWS = join(data, 'reviews')
+
+      collect({ shas: [git('rev-parse', 'HEAD')], dirs: [repo.dir], terminal: null })
+
+      expect(load('merged')!.commits).toHaveLength(3)
+      expect(existsSync(collectLog())).toBe(false)
+    }
+    finally {
+      delete process.env.HERDR_REVIEWS
+      repo.cleanup()
+      rmSync(data, { recursive: true, force: true })
     }
   })
 

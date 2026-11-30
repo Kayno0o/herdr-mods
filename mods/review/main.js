@@ -64,7 +64,10 @@ async function readText(path) {
 
 // What each item looked like when last opened; a file cut short by a crash starts over rather than breaking the tab.
 function parseSeen(text) {
-  try { return JSON.parse(text ?? "{}"); } catch { return {}; }
+  try {
+    const seen = JSON.parse(text ?? "{}");
+    return seen && typeof seen === "object" && !Array.isArray(seen) ? seen : {};
+  } catch { return {}; }
 }
 
 export default class Review extends View {
@@ -92,7 +95,7 @@ export default class Review extends View {
     this.families = new Map(); this.family = null; this.picksSeen = shared(PICKS);
     // Inbox
     this.project = null; this.summary = null; this.itemKey = null; this.commit = null; this.item = null;
-    this.watching = null; this.loading = false; this.again = false; this.pending = 0; this.edits = 0; this.picks = 0; this.syncError = null; this.dropArmed = null; this.history = false; this.shots = new Map(); this.shot = null; this.shotRoom = { w: 0, h: 0 };
+    this.watching = null; this.watched = null; this.loading = false; this.again = false; this.againLoud = false; this.pending = 0; this.edits = 0; this.picks = 0; this.syncError = null; this.dropArmed = null; this.history = false; this.shots = new Map(); this.shot = null; this.shotRoom = { w: 0, h: 0 };
     // Working
     this.seen = {}; this.now = null; this.base = "HEAD"; this.statusSeen = null; this.workFiles = [];
     // The diff shown
@@ -173,7 +176,8 @@ export default class Review extends View {
   // Loads what the tab shows; a reload asked while one runs runs once it ends, and none runs while a write is on its way, so what was just changed on screen does not flick back. One already running when a change lands is dropped, the change's own write reloading after it.
   reload(cx, quiet = false) {
     if (this.pending) return;
-    if (this.loading) { this.again = true; return; }
+    // a loud reload asked meanwhile stays loud, so the sync it asks for still runs
+    if (this.loading) { this.again = true; this.againLoud ||= !quiet; return; }
     this.loading = true; this.error = null;
     if (!quiet) { this.busy = "Loading…"; cx.notify(); }
     // an edit or a pick made meanwhile makes the load stale: showing it would undo the one, or bring back the item the other left
@@ -181,7 +185,7 @@ export default class Review extends View {
     cx.spawn(async (cx) => {
       try {
         const root = await this.locate();
-        if (!root) { this.error = "No git repository here"; this.summary = null; this.item = null; this.project = null; this.watching = null; this.show([]); return; }
+        if (!root) { this.error = "No git repository here"; this.summary = null; this.item = null; this.project = null; this.unwatch(); this.show([]); return; }
         this.root = root;
         this.followRepo();
         if (this.tab === "working") await this.loadWorking();
@@ -189,7 +193,7 @@ export default class Review extends View {
       } catch (e) { this.error = messageOf(e); }
       finally {
         this.busy = null; this.loading = false; cx.notify();
-        if (this.again) { this.again = false; this.reload(cx, true); }
+        if (this.again) { const loud = this.againLoud; this.again = false; this.againLoud = false; this.reload(cx, !loud); }
       }
     });
   }
@@ -263,18 +267,28 @@ export default class Review extends View {
     if (!REVIEWS) return;
     const folder = this.project ? `${REVIEWS}/${this.project}` : REVIEWS;
     if (this.watching === folder) return;
-    this.watching = folder;
+    this.unwatch();
+    // each loop is its own object: one left over from a folder watched before never takes over the next one
+    const loop = { folder };
+    this.watching = folder; this.watched = loop;
     cx.spawn(async (cx) => {
-      while (this.watching === folder) {
+      while (this.watched === loop) {
         try {
           if (folder === REVIEWS) await exec("mkdir", ["-p", REVIEWS]);
-          await watchFolder(folder);
-          if (this.watching === folder && this.tab === "inbox") this.reload(cx, true);
+          loop.pending = watchFolder(folder);
+          await loop.pending;
+          if (this.watched === loop && this.tab === "inbox") this.reload(cx, true);
         } catch {
           await new Promise((done) => this.async.timer.after(WATCH_RETRY_MS, () => done()));
         }
       }
     });
+  }
+
+  // Herdr holds 64 folder watches for every mod at once: the one left is given back now, not at its next change.
+  unwatch() {
+    this.watched?.pending?.cancel();
+    this.watching = null; this.watched = null;
   }
 
   show(files, notes = [], trace = []) {
@@ -522,6 +536,7 @@ export default class Review extends View {
 
   pickNote(id, cx) {
     this.picked = this.picked === id ? null : id;
+    this.dropArmed = null;
     this.target = null;
     const i = this.list.findIndex((e) => e.kind === "note" && e.note.id === id);
     if (i >= 0) this.cursor = i;

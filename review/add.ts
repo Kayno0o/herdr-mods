@@ -45,13 +45,16 @@ export interface Added {
   result: 'added' | 'held' | 'replaced'
 }
 
+// A merge has nothing of its own to review: skipping one is expected, not a failure.
+export class MergeCommit extends Error {}
+
 // Files a commit of the repo holding `dir` into its project's inbox, created on the first one.
 export function addCommit(dir: string, rev = 'HEAD', terminal: string | null = null): Added {
   const at = locate(dir)
   const info = commitInfo(at.path, rev)
 
   if (info.parents.length > 1)
-    throw new Error(`${info.sha.slice(0, 8)} is a merge: it has no diff of its own to review`)
+    throw new MergeCommit(`${info.sha.slice(0, 8)} is a merge: it has no diff of its own to review`)
 
   const id = patchId(at.path, info.sha)
 

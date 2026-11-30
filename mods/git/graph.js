@@ -233,6 +233,8 @@ export function lineCounts(stdout) {
 
 const TICKET_LINE = /^(?:([\w.-]+\/[\w.-]+))?#(\d+) - \S/;
 // An origin's host and owner/repo, over ssh (scp-like or ssh://, a port either way) or http(s).
+// the same rule as the review CLI's (review/tilid.ts): the mod cannot import from outside its folder
+const TILID_INSTANCE = /^[a-z0-9-]+$/i;
 const REMOTE = /^(?:[\w.-]+@|ssh:\/\/(?:[\w.-]+@)?|https?:\/\/(?:[^@/]+@)?)([\w.-]+)(?::\d+)?[:/](?:\d+\/)?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
 
 // Prints the first .tilidrc above the repo, else above its main checkout (a worktree's own folder may sit under /tmp), as Tilid's CLIs look it up.
@@ -249,7 +251,8 @@ done`;
 export function tilidUrl(rc, defaultInstance = null) {
   const values = Object.fromEntries((rc ?? "").split("\n").map((line) => line.trim().match(/^(\w+)\s*=\s*(.*?)\s*$/)).filter(Boolean).map((m) => [m[1], m[2]]));
   const instance = values.instance || defaultInstance;
-  return values.project && instance ? `https://${instance}.tilid.io/project/${encodeURIComponent(values.project)}` : null;
+  // only a subdomain: `evil.example#` would make the link's host evil.example
+  return values.project && instance && TILID_INSTANCE.test(instance) ? `https://${instance}.tilid.io/project/${encodeURIComponent(values.project)}` : null;
 }
 
 // Where a commit's ticket lines lead: the Tilid project of the repo's .tilidrc, else its repo on a known forge, `forges` mapping each host to its web address.

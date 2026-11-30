@@ -29,3 +29,27 @@ test('writes a renewed session back without losing what else the Tilid MCP keeps
   expect(JSON.parse(readFileSync(tokens, 'utf8'))).toEqual({ cookie: 'nuxt-session=new', email: 'me@example.org' })
   expect(statSync(tokens).mode & 0o777).toBe(0o600)
 })
+
+test('never follows a redirect with the session, and says Tilid redirected', async () => {
+  let followed = false
+  const elsewhere = Bun.serve({ port: 0, fetch: () => {
+    followed = true
+
+    return new Response('{}')
+  } })
+  const tilid = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 302, headers: { Location: `http://127.0.0.1:${elsewhere.port}/` } }) })
+  const real = globalThis.fetch
+
+  // the request goes to the local server instead, with every option the code set
+  globalThis.fetch = Object.assign(async (_url: string | URL | Request, init?: RequestInit) => real(`http://127.0.0.1:${tilid.port}/`, init), { preconnect: real.preconnect })
+
+  try {
+    await expect(advanceTicket({ instance: 'acme', code: 'Shop' }, { number: 12, screen: null, title: 'Week view' }, { from: 'In review', to: 'Ready' })).rejects.toThrow('Tilid redirected')
+    expect(followed).toBe(false)
+  }
+  finally {
+    globalThis.fetch = real
+    await tilid.stop()
+    await elsewhere.stop()
+  }
+})

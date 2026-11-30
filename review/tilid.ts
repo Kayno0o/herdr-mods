@@ -27,10 +27,23 @@ function readCookie(): string {
 }
 
 // Tilid renews the session on its own and hands the new cookie back, which the next reader of the file needs.
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  }
+  catch (e) {
+    if ((e as { code?: string }).code === 'UnexpectedRedirect')
+      throw new Error(`Tilid redirected ${new URL(url).pathname}: not followed with the session`)
+
+    throw e
+  }
+}
+
 async function call<T>(base: string, path: string, session: { cookie: string }, body?: unknown): Promise<T> {
-  const response = await fetch(`${base}${path}`, {
+  const response = await send(`${base}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     signal: AbortSignal.timeout(TIMEOUT_MS),
+    // a redirect would carry the session cookie wherever it points
     redirect: 'error',
     headers: { 'Accept': body === undefined ? LD_JSON : 'application/json', 'Accept-Language': 'fr', 'Cookie': `${SESSION_COOKIE}=${session.cookie}`, ...body === undefined ? {} : { 'Content-Type': 'application/json' } },
     ...body === undefined ? {} : { body: JSON.stringify(body) },

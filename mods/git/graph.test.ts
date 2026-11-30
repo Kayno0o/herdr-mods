@@ -247,6 +247,7 @@ test('a .tilidrc above the repo or its main checkout names the Tilid project tic
   expect(tilidUrl('project = Shop')).toBeNull()
   expect(tilidUrl('instance=acme\n')).toBeNull()
   expect(tilidUrl('')).toBeNull()
+  expect(tilidUrl('instance=evil.example#\nproject=shop\n')).toBeNull()
 
   const dir = mkdtempSync(join(tmpdir(), 'git-tilidrc-'))
 

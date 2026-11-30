@@ -99,7 +99,12 @@ function cachedNetDiff(path: string, shas: string[]) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(tmp, JSON.stringify(diff))
   renameSync(tmp, file)
-  sweepCache()
+
+  // the diff is computed and kept: a sweep that fails only leaves the old files for next time
+  try {
+    sweepCache()
+  }
+  catch {}
 
   return diff
 }
