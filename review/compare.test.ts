@@ -2,7 +2,8 @@ import type { Inbox, Shot } from './types'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { comparePage, writeCompare } from './compare'
 import { emptyInbox } from './inbox'
 import { shotsDir } from './store'
@@ -25,7 +26,39 @@ function inboxWith(shots: Shot[]): Inbox {
   return inbox
 }
 
+// A gallery of the tests' own on a free port, its pages kept in a throwaway folder; answers once it serves.
+async function throwawayGallery() {
+  const data = mkdtempSync(join(tmpdir(), 'review-art-'))
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() })
+  const port = probe.port
+
+  await probe.stop(true)
+  const gallery = Bun.spawn(['art', 'gallery', `--port=${port}`, '--host=127.0.0.1'], { env: { ...process.env, ART_DATA: data, XDG_CONFIG_HOME: data }, stdout: 'pipe', stderr: 'inherit' })
+  let said = ''
+
+  for await (const chunk of gallery.stdout.pipeThrough(new TextDecoderStream())) {
+    said += chunk
+
+    if (said.includes('gallery on'))
+      break
+  }
+
+  if (!said.includes('gallery on'))
+    throw new Error(`art gallery did not start: ${said}`)
+
+  return { url: `http://127.0.0.1:${port}`, data, stop: () => gallery.kill() }
+}
+
 describe.skipIf(!Bun.which('art'))('writeCompare', () => {
+  let gallery: Awaited<ReturnType<typeof throwawayGallery>>
+
+  beforeAll(async () => {
+    gallery = await throwawayGallery()
+    process.env.ART_URL = gallery.url
+  })
+
+  afterAll(() => gallery.stop())
+
   test('puts the item\'s complete pairs on one page, leaving out a failed, a new and a video shot', () => {
     const inbox = inboxWith([shot('s001'), shot('s002', { error: 'after: timeout' }), shot('s003', { before: null }), shot('s004', { before: 's004-before.webm', after: 's004-after.webm' }), shot('s005', { item: '#8' })])
     const out = writeCompare(inbox, '#7', '#7 Week view')!
@@ -47,10 +80,9 @@ describe.skipIf(!Bun.which('art'))('writeCompare', () => {
   })
 
   test('lists its page in a throwaway gallery, never the person\'s own', () => {
-    const out = writeCompare(inboxWith([shot('s001')]), '#7', '#7')!
-    const registry = join(process.env.ART_DATA ?? '/missing', 'pages.json')
+    writeCompare(inboxWith([shot('s001')]), '#7', '#7 Gallery')
+    const titles = new Database(join(gallery.data, 'art.db'), { readonly: true }).query('select title from pages').all()
 
-    expect(process.env.ART_DATA!.startsWith(tmpdir())).toBe(true)
-    expect(readFileSync(registry, 'utf8')).toContain(JSON.stringify(out))
+    expect(titles).toContainEqual({ title: '#7 Gallery' })
   })
 })
