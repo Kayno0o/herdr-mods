@@ -10,6 +10,7 @@ const TIMEOUT_MS = 10_000
 const PRIVATE_FILE_MODE = 0o600
 const LD_JSON = 'application/ld+json'
 const DIACRITICS = /\p{Diacritic}/gu
+
 // the `<instance>` of `<instance>.tilid.io`: anything else could point the session cookie at another host
 export const TILID_INSTANCE = /^[a-z0-9-]+$/i
 
