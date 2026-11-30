@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { cacheDir } from './cache'
 
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const FIELD = '\x1F'
@@ -66,8 +66,7 @@ export function orphaned(repo: string, sha: string): boolean {
 // The objects a net diff writes (merge results, synthetic commits) go to a cache of their own; the repo's are only read.
 function scratchEnv(repo: string): Record<string, string> {
   const objects = git(repo, ['rev-parse', '--path-format=absolute', '--git-path', 'objects']).trim()
-  const cache = process.env.XDG_CACHE_HOME || join(homedir(), '.cache')
-  const dir = join(cache, 'herdr-mods', 'objects', createHash('sha1').update(objects).digest('hex').slice(0, 16))
+  const dir = join(cacheDir(), 'objects', createHash('sha1').update(objects).digest('hex').slice(0, 16))
 
   mkdirSync(dir, { recursive: true })
 

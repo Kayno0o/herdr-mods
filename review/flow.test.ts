@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { addCommit, syncRepo } from './add'
+import { cacheDir, sweepCache } from './cache'
 import { lineOf, renderView, textAt } from './format'
 import { git } from './git'
 import { markRead } from './inbox'
@@ -284,6 +285,77 @@ describe('the CLI', () => {
     writeFileSync(join(reviews, 'checked', 'inbox.json'), '{"project": "checked", ')
 
     expect(() => load('checked')).toThrow(`${join(reviews, 'checked', 'inbox.json')} holds no JSON`)
+  })
+})
+
+describe('the cache sweep', () => {
+  const DAY = 24 * 60 * 60
+  const aged = (file: string, days: number) => {
+    const at = Date.now() / 1000 - days * DAY
+
+    utimesSync(file, at, at)
+  }
+  const put = (path: string, days: number) => {
+    const file = join(cacheDir(), path)
+
+    mkdirSync(join(file, '..'), { recursive: true })
+    writeFileSync(file, 'x')
+    aged(file, days)
+
+    return file
+  }
+  // the sweep runs once a day: each test starts as if the last one was two days ago
+  const lastSweptDaysAgo = (days: number) => put('.swept', days)
+
+  test('drops the diffs and objects unused for over 30 days and keeps the others', () => {
+    const old = put('diffs/old.json', 31)
+    const recent = put('diffs/recent.json', 29)
+    const object = put('objects/0123/ab/cdef', 31)
+
+    lastSweptDaysAgo(2)
+    sweepCache()
+
+    expect([existsSync(old), existsSync(recent), existsSync(object)]).toEqual([false, true, false])
+  })
+
+  test('sweeps at most once a day', () => {
+    lastSweptDaysAgo(2)
+    sweepCache()
+    const old = put('diffs/left.json', 31)
+
+    sweepCache()
+    const keptRightAfter = existsSync(old)
+
+    lastSweptDaysAgo(0.9)
+    sweepCache()
+
+    expect([keptRightAfter, existsSync(old)]).toEqual([true, true])
+  })
+
+  test('computing a diff sweeps the cache, and a cached diff still looked at stays', () => {
+    const other = makeRepo('swept')
+
+    try {
+      other.commit('chore: base', { 'a.ts': 'one\n' })
+      addCommit(other.dir, other.commit('feat: a\n\n#41 - [A] A', { 'a.ts': 'ONE\n' }))
+      const orphan = put('diffs/orphan.json', 31)
+      const before = new Set(readdirSync(join(cacheDir(), 'diffs')))
+
+      lastSweptDaysAgo(2)
+      view(load('swept')!, '41')
+      const sweptOnCompute = !existsSync(orphan)
+      const cached = readdirSync(join(cacheDir(), 'diffs')).filter(name => !before.has(name)).map(name => join(cacheDir(), 'diffs', name))
+
+      for (const file of cached)
+        aged(file, 31)
+      view(load('swept')!, '41')
+      lastSweptDaysAgo(2)
+      sweepCache()
+
+      expect(sweptOnCompute).toBe(true)
+      expect(cached.map(file => existsSync(file))).toEqual([true])
+    }
+    finally { other.cleanup() }
   })
 })
 

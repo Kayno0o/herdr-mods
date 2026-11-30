@@ -3,9 +3,9 @@ import type { FileRef, Item } from './inbox'
 // The read side: what the Review tab and an agent are shown of an inbox, with each item's diff computed from git.
 import type { Commit, Inbox, Note, Requirement, Shot, Side, Ticket } from './types'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { cacheDir, sweepCache } from './cache'
 import { comparePage } from './compare'
 import { tilidAdvance } from './config'
 import { commitPatch, netDiff } from './git'
@@ -74,12 +74,18 @@ export function splitPatch(repo: string, patch: string): FileDiff[] {
 
 // Net diffs are of commits, which never change: computed once per set of shas.
 function cachedNetDiff(path: string, shas: string[]) {
-  const dir = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'herdr-mods', 'diffs')
+  const dir = join(cacheDir(), 'diffs')
   const file = join(dir, `${createHash('sha1').update(`${path}\n${shas.join(' ')}`).digest('hex')}.json`)
 
   if (existsSync(file)) {
     try {
-      return JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof netDiff>
+      const diff = JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof netDiff>
+      const now = new Date()
+
+      // a diff still looked at stays past the sweep
+      utimesSync(file, now, now)
+
+      return diff
     }
     catch {
       // cut short by a writer that died: computed again below
@@ -93,6 +99,7 @@ function cachedNetDiff(path: string, shas: string[]) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(tmp, JSON.stringify(diff))
   renameSync(tmp, file)
+  sweepCache()
 
   return diff
 }
