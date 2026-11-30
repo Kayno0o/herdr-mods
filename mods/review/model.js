@@ -217,6 +217,18 @@ export function railOrder(items, history) {
   return [...tickets, ...loose, ...history ? done : []];
 }
 
+// The item to review once `key` is approved: the next of the rail, past the ones its approval approves too (a feature's tickets).
+export function itemAfter(items, key, also = []) {
+  const order = railOrder(items, false), gone = new Set([key, ...also]);
+  return order.slice(order.findIndex((i) => i.key === key) + 1).find((i) => !gone.has(i.key)) ?? null;
+}
+
+// A screen's region `step` away from `at` (null: the whole picture), and the whole picture again past either end.
+export function regionStep(at, step, count) {
+  const next = (at ?? (step > 0 ? -1 : count)) + step;
+  return next < 0 || next >= count ? null : next;
+}
+
 // The list index of the next open note after `from`, wrapping around.
 export function nextOpenNote(list, from) {
   for (let k = 1; k <= list.length; k++) {

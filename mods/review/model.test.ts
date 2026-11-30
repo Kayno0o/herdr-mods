@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
 import { makeRepo } from '../../review/testing'
-import { briefTargets, buildList, claudeFor, columnsOf, commentText, daysLabel, fileJump, heightOf, marks, nextOpenNote, nextUnread, noteLines, placeNotes, railOrder, ROW_H, sideRows, SNAPSHOT, splitFiles, tildePath, traceMap, viewOf, WRAP_H, wrapLine } from './model.js'
+import { briefTargets, buildList, claudeFor, columnsOf, commentText, daysLabel, fileJump, heightOf, itemAfter, marks, nextOpenNote, nextUnread, noteLines, placeNotes, railOrder, regionStep, ROW_H, sideRows, SNAPSHOT, splitFiles, tildePath, traceMap, viewOf, WRAP_H, wrapLine } from './model.js'
 
 const PATCH = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -278,5 +278,35 @@ describe('railOrder', () => {
     const featured = [{ key: 't0', ticket: {} }, { key: 't1', ticket: {}, feature: 'f' }, { key: 'loose' }, { key: 't2', ticket: {}, feature: 'f' }, { key: 't3', ticket: {} }, { key: 'f', tickets: ['t1', 't2'] }]
 
     expect(railOrder(featured, false).map(i => i.key)).toEqual(['t0', 'f', 't1', 't2', 't3', 'loose'])
+  })
+})
+
+describe('itemAfter', () => {
+  const items = [{ key: 't0', ticket: {} }, { key: 't1', ticket: {}, feature: 'f' }, { key: 'loose' }, { key: 't2', ticket: {}, feature: 'f' }, { key: 'done', ticket: {}, approved: true }, { key: 'f', tickets: ['t1', 't2'] }]
+
+  test('approving an item brings up the next one of the rail', () => {
+    expect(itemAfter(items, 't0')?.key).toBe('f')
+    expect(itemAfter(items, 't1')?.key).toBe('t2')
+  })
+
+  test('approving a feature skips the tickets it approves with it', () => {
+    expect(itemAfter(items, 'f', ['t1', 't2'])?.key).toBe('loose')
+  })
+
+  test('nothing comes after the last item still to review', () => {
+    expect(itemAfter(items, 'loose')).toBeNull()
+  })
+})
+
+describe('regionStep', () => {
+  test('from the whole picture, d goes to the first region and D to the last', () => {
+    expect(regionStep(null, 1, 3)).toBe(0)
+    expect(regionStep(null, -1, 3)).toBe(2)
+  })
+
+  test('steps between regions, and back to the whole picture past either end', () => {
+    expect(regionStep(0, 1, 3)).toBe(1)
+    expect(regionStep(2, 1, 3)).toBeNull()
+    expect(regionStep(0, -1, 3)).toBeNull()
   })
 })

@@ -5,7 +5,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle, TextView } from "gpui-base";
 import { agents, panes, spaces, focused, exec, hc, home, appHome, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, nextCommand, run, notify } from "herdr";
-import { briefTargets, buildList, heightOf, columnsOf, wrapLine, singleSide, ROW_H, WRAP_H, CODE_SIZE, LIST_MAX, nextUnread, nextOpenNote, noteLines, splitFiles, daysLabel, commentText, SNAPSHOT, claudeFor, PROMPTS, tildePath, fileJump, railGroups, railOrder, traceMap, viewOf } from "./model.js";
+import { briefTargets, buildList, itemAfter, regionStep, heightOf, columnsOf, wrapLine, singleSide, ROW_H, WRAP_H, CODE_SIZE, LIST_MAX, nextUnread, nextOpenNote, noteLines, splitFiles, daysLabel, commentText, SNAPSHOT, claudeFor, PROMPTS, tildePath, fileJump, railGroups, railOrder, traceMap, viewOf } from "./model.js";
 import { BUN, CLI, REVIEWS } from "./paths.js";
 import { PICKS, folderOf, pickRepo, repoName } from "./repos.js";
 
@@ -466,9 +466,7 @@ export default class Review extends View {
     const item = this.item;
     if (!item) return;
     const undo = item.approved;
-    // past a feature's own tickets, which its approval approves
-    const order = railOrder(this.summary.items, false), gone = new Set([item.key, ...item.feature?.tickets.map((t) => t.key) ?? []]);
-    const after = order.slice(order.findIndex((i) => i.key === item.key) + 1).find((i) => !gone.has(i.key));
+    const after = itemAfter(this.summary.items, item.key, item.feature?.tickets.map((t) => t.key));
     item.approved = !undo; this.tally(); cx.notify();
     this.write(async () => {
       await cli("approve", this.project, item.key, ...(undo ? ["--undo"] : []));
@@ -1110,10 +1108,7 @@ export default class Review extends View {
   // d and D: the next and previous region that differs, zoomed on, then the whole picture again past either end.
   stepRegion(step) {
     const shot = this.item?.shots.find((s) => s.id === this.shot.id), count = shot?.regions?.length ?? 0;
-    if (!count) return;
-    const at = this.shot.region ?? (step > 0 ? -1 : count);
-    const next = at + step;
-    this.shot.region = next < 0 || next >= count ? null : next;
+    if (count) this.shot.region = regionStep(this.shot.region, step, count);
   }
 
   // ←/→ go through the screens, b flips before and after (one at a time), m goes back and forth to side by side; the diff's keys wait until the diff is back.
