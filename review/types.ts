@@ -117,5 +117,7 @@ export interface Inbox {
   read: Record<string, Record<string, string>>
   // item to the shas it held when approved: a new commit brings it back
   approved: Record<string, string[]>
+  // item to when it was approved, in ms: 30 days later it leaves the inbox; absent in inboxes written before it
+  approvedAt?: Record<string, number>
   shots: Shot[]
 }

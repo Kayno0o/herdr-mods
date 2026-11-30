@@ -1,6 +1,6 @@
-import type { Commit, Inbox } from './types'
+import type { Commit, Inbox, Note, Shot } from './types'
 import { describe, expect, test } from 'bun:test'
-import { addNote, approve, brief, digest, emptyInbox, featuresOf, fileCommit, findItem, itemsOf, markRead, orderFiles, readOrder, setNoteState } from './inbox'
+import { addNote, approve, brief, digest, emptyInbox, featuresOf, fileCommit, findItem, itemsOf, markRead, orderFiles, pruneApproved, readOrder, setNoteState } from './inbox'
 import { parseTicket, ticketsIn } from './tickets'
 
 const ticket = (line: string) => parseTicket(line)!
@@ -170,5 +170,110 @@ describe('features', () => {
     approve(inb, findItem(inb, 'feature:feature/groups'))
     expect(itemsOf(inb).filter(i => i.approved).map(i => i.key)).toEqual(['#1', '#2', '#3'])
     expect(() => findItem(inb, 'feature:feature/groups')).toThrow('no ticket or loose commit')
+  })
+})
+
+describe('pruneApproved', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const NOW = 100 * DAY
+  const note = (item: string): Note => ({ id: `n-${item}`, item, repo: 'app', path: 'a.ts', side: 'new', line: null, text: null, author: 'me', state: 'open', body: 'x', at: '' })
+  const shot = (item: string): Shot => ({ id: `s-${item}`, item, label: item, route: null, before: `${item}-before.png`, after: `${item}-after.png` })
+
+  // tickets #1 and #2, a loose commit `c`, each with a note, prose, a read file and a shot; #1 and `c` approved `days` ago
+  function box(days: { '#1'?: number, 'c'?: number }, extra: Commit[] = []): Inbox {
+    const inb = inbox(commit('a', 1, '#1 - One'), commit('b', 2, '#2 - Two'), commit('c', 3), ...extra)
+    const keys = ['#1', '#2', 'c']
+
+    for (const [key, ago] of Object.entries(days)) {
+      inb.approved[key] = itemsOf(inb).find(i => i.key === key)!.commits.map(c => c.sha)
+      inb.approvedAt = { ...inb.approvedAt, [key]: NOW - ago * DAY }
+    }
+
+    inb.notes = keys.map(note)
+    inb.prose = Object.fromEntries(keys.map(k => [k, 'why']))
+    inb.read = Object.fromEntries(keys.map(k => [k, { 'app:a.ts': 'd' }]))
+    inb.shots = keys.map(shot)
+
+    return inb
+  }
+
+  test('an item approved over 30 days ago leaves with its notes, prose, reading and shots; one approved 29 days ago and one not approved stay', () => {
+    const inb = box({ '#1': 31, 'c': 29 })
+
+    inb.shots.push({ ...shot('#1'), id: 'new', before: null })
+    const result = pruneApproved(inb, NOW)
+
+    expect(result).toEqual({ changed: true, files: ['#1-before.png', '#1-after.png', '#1-after.png'] })
+    expect(itemsOf(inb).map(i => i.key)).toEqual(['#2', 'c'])
+    expect([inb.notes.map(n => n.item), Object.keys(inb.prose), Object.keys(inb.read), inb.shots.map(s => s.item)]).toEqual([['#2', 'c'], ['#2', 'c'], ['#2', 'c'], ['#2', 'c']])
+    expect([Object.keys(inb.approved), Object.keys(inb.approvedAt!)]).toEqual([['c'], ['c']])
+  })
+
+  test('an item sharing a commit with one that stays waits for it, then both go', () => {
+    const inb = box({ '#1': 31 }, [commit('d', 4, '#1 - One\n#2 - Two')])
+
+    expect(pruneApproved(inb, NOW)).toEqual({ changed: false, files: [] })
+    expect(itemsOf(inb).map(i => [i.key, i.approved])).toEqual([['#1', true], ['#2', false], ['c', false]])
+
+    inb.approved['#2'] = ['b', 'd']
+    inb.approvedAt!['#2'] = NOW - 31 * DAY
+    pruneApproved(inb, NOW)
+
+    expect(itemsOf(inb).map(i => i.key)).toEqual(['c'])
+  })
+
+  test('a chain of shared commits holds every item on it', () => {
+    const inb = box({ '#1': 31 }, [commit('d', 4, '#1 - One\n#2 - Two'), commit('e', 5, '#2 - Two\n#3 - Three')])
+
+    inb.approved['#2'] = ['b', 'd', 'e']
+    inb.approvedAt!['#2'] = NOW - 31 * DAY
+    pruneApproved(inb, NOW)
+
+    expect(itemsOf(inb).map(i => [i.key, i.approved])).toEqual([['#1', true], ['#2', true], ['#3', false], ['c', false]])
+  })
+
+  test('an item a new commit brought back from its approval stays', () => {
+    const inb = box({ '#1': 31 }, [commit('d', 4, '#1 - One')])
+
+    inb.approved['#1'] = ['a']
+
+    expect(pruneApproved(inb, NOW)).toEqual({ changed: false, files: [] })
+    expect(itemsOf(inb).map(i => i.key)).toEqual(['#1', '#2', 'c'])
+  })
+
+  test('an approval from before approval times were kept starts its 30 days now', () => {
+    const inb = box({})
+
+    inb.approved['#1'] = ['a']
+    delete inb.approvedAt
+
+    expect(pruneApproved(inb, NOW)).toEqual({ changed: true, files: [] })
+    expect(inb).toMatchObject({ approvedAt: { '#1': NOW } })
+    expect(itemsOf(inb).map(i => i.key)).toEqual(['#1', '#2', 'c'])
+  })
+
+  test('a feature\'s own prose and notes go once no commit of its branch is left', () => {
+    const onBranch = (sha: string, ts: number, body: string, branch: string) => commit(sha, ts, body, { branch })
+    const inb = inbox(onBranch('a', 1, '#1 - One', 'feature/x'), onBranch('b', 2, '#2 - Two', 'feature/x'), onBranch('c', 3, '#3 - Three', 'feature/y'), onBranch('d', 4, '#4 - Four', 'feature/y'))
+
+    inb.prose = { 'feature:feature/x': 'why', 'feature:feature/y': 'why' }
+    inb.notes = [note('feature:feature/x'), note('feature:feature/y')]
+    inb.approved = { '#1': ['a'], '#2': ['b'], '#3': ['c'] }
+    inb.approvedAt = { '#1': NOW - 31 * DAY, '#2': NOW - 31 * DAY, '#3': NOW - 31 * DAY }
+    pruneApproved(inb, NOW)
+
+    expect([Object.keys(inb.prose), inb.notes.map(n => n.item)]).toEqual([['feature:feature/y'], ['feature:feature/y']])
+  })
+
+  test('approving stamps the time, unapproving drops it', () => {
+    const inb = box({})
+
+    approve(inb, findItem(inb, '1'))
+    const stamped = inb.approvedAt!['#1']
+
+    approve(inb, findItem(inb, '1'), true)
+
+    expect(typeof stamped).toBe('number')
+    expect(inb.approvedAt).toEqual({})
   })
 })

@@ -293,10 +293,71 @@ export function approve(inbox: Inbox, item: Item, undo = false) {
     return
   }
 
-  if (undo)
+  inbox.approvedAt ??= {}
+
+  if (undo) {
     delete inbox.approved[item.key]
-  else
+    delete inbox.approvedAt[item.key]
+  }
+  else {
     inbox.approved[item.key] = item.commits.map(c => c.sha)
+    inbox.approvedAt[item.key] = Date.now()
+  }
+}
+
+const PRUNE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+
+// Approved tickets and loose commits leave the inbox 30 days after their approval, with their notes, prose, reading state and shots.
+// One sharing a commit with an item that stays waits for it: the commit staying would bring it back unapproved.
+// By then their commits are past the two weeks sync looks back, so it never files them again. An approval older than `approvedAt` starts its 30 days now.
+// Answers whether the inbox changed and the shot files no shot names anymore.
+export function pruneApproved(inbox: Inbox, now = Date.now()): { changed: boolean, files: string[] } {
+  const approvedAt = inbox.approvedAt ??= {}
+  const items = itemsOf(inbox)
+  const gone = new Set<string>()
+  let changed = false
+
+  for (const item of items.filter(i => i.approved)) {
+    if (approvedAt[item.key] === undefined) {
+      approvedAt[item.key] = now
+      changed = true
+    }
+    else if (now - approvedAt[item.key]! > PRUNE_AFTER_MS) {
+      gone.add(item.key)
+    }
+  }
+
+  let kept = new Set<string>()
+
+  for (let settled = false; !settled;) {
+    kept = new Set(items.filter(i => !gone.has(i.key)).flatMap(i => i.commits.map(c => c.sha)))
+    const held = items.filter(i => gone.has(i.key) && i.commits.some(c => kept.has(c.sha)))
+
+    for (const item of held)
+      gone.delete(item.key)
+    settled = !held.length
+  }
+
+  if (!gone.size)
+    return { changed, files: [] }
+
+  inbox.commits = inbox.commits.filter(c => kept.has(c.sha))
+
+  // a feature's own prose and notes go once no commit of its branch is left
+  const branches = new Set(inbox.commits.map(c => c.branch))
+  const dropped = (key: string) => gone.has(key) || (key.startsWith(FEATURE_KEY) && !branches.has(key.slice(FEATURE_KEY.length)))
+
+  for (const record of [inbox.prose, inbox.order, inbox.trace, inbox.read, inbox.approved, approvedAt] as (Record<string, unknown> | undefined)[]) {
+    for (const key of Object.keys(record ?? {}).filter(dropped))
+      delete record![key]
+  }
+
+  const files = inbox.shots.filter(s => dropped(s.item)).flatMap(s => [s.before, s.after]).filter(file => file !== null)
+
+  inbox.shots = inbox.shots.filter(s => !dropped(s.item))
+  inbox.notes = inbox.notes.filter(n => !dropped(n.item))
+
+  return { changed: true, files }
 }
 
 // Past the highest id rather than the count, so a deleted shot's id is never handed out again.

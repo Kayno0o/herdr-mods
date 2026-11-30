@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'bun:test'
@@ -148,6 +148,45 @@ test('sync gives older commits their branch, a feature one only to commits no ot
     syncRepo(other.dir)
 
     expect(load('backfilled')!.commits.map(c => [c.sha, c.branch])).toEqual([[before, 'main'], [on, 'feature/groups']])
+  }
+  finally { other.cleanup() }
+})
+
+test('sync drops an item approved over a month ago with its shot files, and leaves an inbox with nothing to drop unwritten', () => {
+  const other = makeRepo('pruned')
+  const inboxFile = join(reviews, 'pruned', 'inbox.json')
+
+  try {
+    const pushed = other.commit('chore: pushed', { a: '1\n' })
+
+    git(other.dir, ['update-ref', 'refs/remotes/origin/main', pushed])
+    const old = other.commit('feat: old', { a: '2\n' })
+    const fresh = other.commit('feat: fresh', { a: '3\n' })
+
+    syncRepo(other.dir)
+    mkdirSync(shotsDir('pruned'), { recursive: true })
+
+    for (const file of ['old.png', 'fresh.png'])
+      writeFileSync(join(shotsDir('pruned'), file), '')
+
+    update('pruned', (inbox) => {
+      inbox.approved = { [fresh]: [fresh] }
+      inbox.approvedAt = { [fresh]: Date.now() }
+      inbox.shots = [old, fresh].map(item => ({ id: item, item, label: '', route: null, before: null, after: `${item === old ? 'old' : 'fresh'}.png` }))
+    })
+    utimesSync(inboxFile, new Date(2000, 0, 1), new Date(2000, 0, 1))
+    syncRepo(other.dir)
+
+    expect(statSync(inboxFile).mtime.getFullYear()).toBe(2000)
+
+    update('pruned', (inbox) => {
+      inbox.approved = { [old]: [old], [fresh]: [fresh] }
+      inbox.approvedAt = { [old]: Date.now() - 31 * 24 * 60 * 60 * 1000, [fresh]: Date.now() }
+    })
+    syncRepo(other.dir)
+
+    expect(load('pruned')!.shots.map(s => s.item)).toEqual([fresh])
+    expect(readdirSync(shotsDir('pruned'))).toEqual(['fresh.png'])
   }
   finally { other.cleanup() }
 })

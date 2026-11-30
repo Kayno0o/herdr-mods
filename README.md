@@ -3,7 +3,7 @@
 Two Herdr mods for following what your Claude Code agents commit:
 
 - **git** replaces Herdr's Changes panel with a commit graph whose ticket lines link to their Tilid ticket or forge issue.
-- **review** adds a Review tab to each space. Every commit a Claude makes lands there by itself, grouped by ticket into one net diff. You read the files, leave notes to send back to the Claude, then approve.
+- **review** adds a Review tab to each space. Every commit a Claude makes lands there by itself, grouped by ticket into one net diff. You read the files, leave notes to send back to the Claude, then approve. An approved item leaves the inbox a month later, its screenshots with it.
 
 They come with the `review` CLI and a `review` skill for Claude Code, which Claude uses to describe a ticket, file loose commits under their tickets, work through your notes and take before and after screenshots.
 

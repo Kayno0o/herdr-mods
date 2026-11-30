@@ -1,10 +1,13 @@
 import type { Commit, Ticket } from './types'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { commitInfo, git, orphaned, patchId } from './git'
-import { FEATURE_BRANCH, fileCommit } from './inbox'
-import { createFor, load, locate, update } from './store'
+import { FEATURE_BRANCH, fileCommit, pruneApproved } from './inbox'
+import { createFor, load, locate, shotsDir, update } from './store'
 import { autosquashTarget, ticketsIn } from './tickets'
 
 const AUTOSQUASH_DEPTH = 500
+// below the 30 days pruneApproved keeps an approved item: a pruned commit must be too old to come back
 const SYNC_DAYS = 14
 const SYNC_MAX = 200
 const FIELD = '\x1F'
@@ -92,8 +95,22 @@ export function syncRepo(dir: string): Added[] {
   const added = listed.split('\n').filter(sha => sha && !held.has(sha)).map(sha => addCommit(dir, sha))
 
   backfillBranches(dir)
+  prune(at.project)
 
   return added
+}
+
+// Approved items a month old leave the inbox, their shot files with them; checked on a copy first, so an inbox with nothing to drop is not rewritten.
+function prune(project: string) {
+  const inbox = load(project)
+
+  if (!inbox || !pruneApproved(structuredClone(inbox)).changed)
+    return
+
+  const { files } = update(project, held => pruneApproved(held))
+
+  for (const file of files)
+    rmSync(join(shotsDir(project), file), { force: true })
 }
 
 // Commits filed before the inbox kept branches get theirs once, the last two weeks' only.
