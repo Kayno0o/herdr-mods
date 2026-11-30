@@ -52,6 +52,12 @@ describe('the config', () => {
     expect(parseTilidrc('project=Shop\n', undefined)).toBeNull()
   })
 
+  test('takes no Tilid from a .tilidrc whose instance is not a bare subdomain', () => {
+    expect(parseTilidrc('instance=evil.example#\nproject=Shop\n', 'acme')).toBeNull()
+    expect(parseTilidrc('instance=evil.example/x?\nproject=Shop\n', 'acme')).toBeNull()
+    expect(parseTilidrc('instance=my-team2\nproject=Shop\n', 'acme')).toEqual({ instance: 'my-team2', code: 'Shop' })
+  })
+
   test('names its file when it holds no JSON, and the setting of the wrong type', () => {
     try {
       writeFileSync(configJson, '{ nope')

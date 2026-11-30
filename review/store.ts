@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import { loadConfig } from './config'
 import { mainCheckout } from './git'
 import { emptyInbox } from './inbox'
+import { TILID_INSTANCE } from './tilid'
 
 const LOCK_WAIT_MS = 10_000
 const LOCK_STALE_MS = 30_000
@@ -27,12 +28,12 @@ const inboxFile = (project: string) => join(projectDir(project), 'inbox.json')
 
 export const slug = (text: string) => text.toLowerCase().replace(SLUG, '-').replace(EDGES, '')
 
-// `.tilidrc`'s key=value lines, the instance falling back on the config's: a project on no known instance has no Tilid to link to.
+// `.tilidrc`'s key=value lines, the instance falling back on the config's: a project on no known instance, or on one that is not a bare subdomain, has no Tilid.
 export function parseTilidrc(text: string, defaultInstance = loadConfig().tilid?.defaultInstance): { instance: string, code: string } | null {
   const values = Object.fromEntries(text.split('\n').map(line => line.split('=').map(part => part.trim())).filter(pair => pair.length >= 2))
   const instance = values.instance || defaultInstance
 
-  return values.project && instance ? { instance, code: values.project } : null
+  return values.project && instance && TILID_INSTANCE.test(instance) ? { instance, code: values.project } : null
 }
 
 function findTilidrc(from: string): string | null {
