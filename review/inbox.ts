@@ -317,6 +317,12 @@ export function pruneApproved(inbox: Inbox, now = Date.now()): { changed: boolea
   const gone = new Set<string>()
   let changed = false
 
+  // a new commit took the approval back: its stamp goes, so an approval coming back without approve() restarts the 30 days
+  for (const item of items.filter(i => !i.approved && approvedAt[i.key] !== undefined)) {
+    delete approvedAt[item.key]
+    changed = true
+  }
+
   for (const item of items.filter(i => i.approved)) {
     if (approvedAt[item.key] === undefined) {
       approvedAt[item.key] = now

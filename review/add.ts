@@ -7,7 +7,7 @@ import { createFor, load, locate, shotsDir, update } from './store'
 import { autosquashTarget, ticketsIn } from './tickets'
 
 const AUTOSQUASH_DEPTH = 500
-// below the 30 days pruneApproved keeps an approved item: a pruned commit must be too old to come back
+// below the 30 days pruneApproved keeps an approved item, so a pruned commit is too old to come back; one rebased or amended since gets a new date and comes back unapproved
 const SYNC_DAYS = 14
 const SYNC_MAX = 200
 const FIELD = '\x1F'

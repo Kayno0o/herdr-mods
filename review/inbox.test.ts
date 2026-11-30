@@ -232,13 +232,14 @@ describe('pruneApproved', () => {
     expect(itemsOf(inb).map(i => [i.key, i.approved])).toEqual([['#1', true], ['#2', true], ['#3', false], ['c', false]])
   })
 
-  test('an item a new commit brought back from its approval stays', () => {
+  test('an item a new commit brought back from its approval stays, and its approval time goes', () => {
     const inb = box({ '#1': 31 }, [commit('d', 4, '#1 - One')])
 
     inb.approved['#1'] = ['a']
 
-    expect(pruneApproved(inb, NOW)).toEqual({ changed: false, files: [] })
+    expect(pruneApproved(inb, NOW)).toEqual({ changed: true, files: [] })
     expect(itemsOf(inb).map(i => i.key)).toEqual(['#1', '#2', 'c'])
+    expect(inb.approvedAt).toEqual({})
   })
 
   test('an approval from before approval times were kept starts its 30 days now', () => {
