@@ -72,7 +72,15 @@ export function projects(): string[] {
 export function load(project: string): Inbox | null {
   const file = inboxFile(project)
 
-  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as Inbox : null
+  if (!existsSync(file))
+    return null
+
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as Inbox
+  }
+  catch (e) {
+    throw new Error(`${file} holds no JSON: ${e instanceof Error ? e.message : String(e)}`)
+  }
 }
 
 function lock(project: string): () => void {

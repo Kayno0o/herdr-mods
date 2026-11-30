@@ -67,7 +67,20 @@ const OPTIONS = {
   'keep': { type: 'boolean' },
   'dry-run': { type: 'boolean' },
   'headed': { type: 'boolean' },
+  'help': { type: 'boolean', short: 'h' },
 } as const
+
+const LINE_NUMBER = /^[1-9]\d*$/
+const SIDES = ['old', 'new']
+const AUTHORS = ['claude', 'me']
+
+// A flag holding one of a few words, checked so a typo is refused instead of stored.
+function oneOf<T extends string>(flag: string, value: string | undefined, allowed: string[], fallback: T): T {
+  if (value !== undefined && !allowed.includes(value))
+    throw new Error(`--${flag} is ${allowed.join(' or ')}, not ${value}`)
+
+  return (value ?? fallback) as T
+}
 
 let flags: ReturnType<typeof parseArgs<{ options: typeof OPTIONS, allowPositionals: true }>>['values'] = {}
 let command: string | undefined
@@ -119,6 +132,11 @@ const commands: Record<string, () => void | Promise<void>> = {
   },
   inbox() {
     const project = args[0] ?? locate(flags.repo ?? process.cwd()).project
+
+    // a repo whose first commit is still to come: no inbox, not an error
+    if (!args[0] && !load(project))
+      return print(null, `no inbox for ${project} yet`)
+
     const s = summary(inboxOf(project))
     const line = (i: typeof s.items[number]) => `${i.approved ? '✓' : ' '} ${i.title}  ${i.read}/${i.files} read${i.open ? `, ${i.open} open` : ''}`
 
@@ -138,7 +156,11 @@ const commands: Record<string, () => void | Promise<void>> = {
     if (flags.at && !at)
       throw new Error(`no line of ${file.path} holds ${JSON.stringify(flags.at)}`)
 
-    const side = (at?.side ?? flags.side ?? 'new') as Side
+    if (flags.line !== undefined && !LINE_NUMBER.test(flags.line))
+      throw new Error(`--line takes a line number, not ${flags.line}`)
+
+    const side = at?.side ?? oneOf<Side>('side', flags.side, SIDES, 'new')
+    const author = oneOf<'claude' | 'me'>('author', flags.author, AUTHORS, 'claude')
     const line = at?.line ?? (flags.line ? Number(flags.line) : null)
     const text = line === null ? null : textAt(file.patch, side, line)
     // a feature's note is kept by the ticket that wrote its line, whose Claude it is sent to
@@ -152,7 +174,7 @@ const commands: Record<string, () => void | Promise<void>> = {
       line,
       text,
 
-      author: (flags.author ?? 'claude') as 'claude' | 'me',
+      author,
       body: body.join(' '),
     }))
 
@@ -160,7 +182,8 @@ const commands: Record<string, () => void | Promise<void>> = {
   },
   resolve() {
     const [project, ...ids] = need(2, '<project> <note...>')
-    const changed = update(project!, inbox => setNoteState(inbox, ids, 'resolved', true))
+    // one dropped meanwhile is no longer there to resolve
+    const changed = update(project!, inbox => setNoteState(inbox, ids.filter(id => inbox.notes.some(n => n.id === id)), 'resolved', true))
 
     print(changed.map(n => n.id), `resolved ${changed.length} of ${ids.length}`)
   },
@@ -271,7 +294,9 @@ const commands: Record<string, () => void | Promise<void>> = {
     const inbox = inboxOf(project!)
     const items = refs.length ? refs.flatMap(ref => membersOf(inbox, findItem(inbox, ref))) : itemsOf(inbox)
 
-    print(brief(inbox, items, CLI), brief(inbox, items, CLI))
+    const text = brief(inbox, items, CLI)
+
+    print(text, text)
   },
   shot() {
     const [project, item] = need(2, '<project> <item> --label <l> [--before <png>] [--after <png>]')
@@ -283,6 +308,7 @@ const commands: Record<string, () => void | Promise<void>> = {
       const key = findItem(inbox, item!).key
       const held = inbox.shots.find(s => s.item === key && s.label === flags.label)
       const id = held?.id ?? nextShotId(inbox)
+      const copied: string[] = []
       const keep = (from: string | undefined, side: 'before' | 'after') => {
         if (!from)
           return null
@@ -291,13 +317,29 @@ const commands: Record<string, () => void | Promise<void>> = {
 
         mkdirSync(shotsDir(project!), { recursive: true })
         copyFileSync(from, join(shotsDir(project!), name))
-
-        if (held?.[side])
-          rmSync(join(shotsDir(project!), held[side]), { force: true })
+        copied.push(name)
 
         return name
       }
-      const next = { id, item: key, label: flags.label!, route: flags.route ?? held?.route ?? null, before: keep(flags.before, 'before') ?? held?.before ?? null, after: keep(flags.after, 'after') ?? held?.after ?? null }
+      let pictures: { before: string | null, after: string | null }
+
+      // both copied before either old picture goes: one that cannot be copied leaves the shot as it was
+      try {
+        pictures = { before: keep(flags.before, 'before'), after: keep(flags.after, 'after') }
+      }
+      catch (e) {
+        for (const name of copied)
+          rmSync(join(shotsDir(project!), name), { force: true })
+
+        throw e
+      }
+
+      const next = { id, item: key, label: flags.label!, route: flags.route ?? held?.route ?? null, before: pictures.before ?? held?.before ?? null, after: pictures.after ?? held?.after ?? null }
+
+      for (const side of ['before', 'after'] as const) {
+        if (held?.[side] && held[side] !== next[side])
+          rmSync(join(shotsDir(project!), held[side]), { force: true })
+      }
 
       inbox.shots = [...inbox.shots.filter(s => s !== held), next]
 
@@ -332,6 +374,10 @@ if (import.meta.main) {
 
     flags = parsed.values;
     [command, ...args] = parsed.positionals
+
+    if (flags.help)
+      command = 'help'
+
     const run = commands[command ?? 'help']
 
     if (!run)

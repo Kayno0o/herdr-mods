@@ -221,7 +221,7 @@ export default class Git extends View {
     const byHash = new Map();
     try {
       const r = CLI ? await exec(BUN, [CLI, "inbox", "--repo", root, "--json"]) : null;
-      for (const item of r?.code === 0 ? JSON.parse(r.stdout).items : []) {
+      for (const item of r?.code === 0 ? JSON.parse(r.stdout)?.items ?? [] : []) {
         for (const c of item.commits) byHash.set(c.sha, { key: item.key, label: item.ticket ? `#${item.ticket.number}` : item.key.slice(0, 8), open: item.open, approved: item.approved });
       }
     } catch { /* no inbox for this repo */ }

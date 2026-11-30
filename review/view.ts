@@ -3,7 +3,7 @@ import type { FileRef, Item } from './inbox'
 // The read side: what the Review tab and an agent are shown of an inbox, with each item's diff computed from git.
 import type { Commit, Inbox, Note, Requirement, Shot, Side, Ticket } from './types'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { comparePage } from './compare'
@@ -77,13 +77,22 @@ function cachedNetDiff(path: string, shas: string[]) {
   const dir = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'herdr-mods', 'diffs')
   const file = join(dir, `${createHash('sha1').update(`${path}\n${shas.join(' ')}`).digest('hex')}.json`)
 
-  if (existsSync(file))
-    return JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof netDiff>
+  if (existsSync(file)) {
+    try {
+      return JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof netDiff>
+    }
+    catch {
+      // cut short by a writer that died: computed again below
+    }
+  }
 
   const diff = netDiff(path, shas)
+  const tmp = `${file}.${process.pid}.tmp`
 
+  // written whole or not at all, as the Review tab's calls read it from other processes
   mkdirSync(dir, { recursive: true })
-  writeFileSync(file, JSON.stringify(diff))
+  writeFileSync(tmp, JSON.stringify(diff))
+  renameSync(tmp, file)
 
   return diff
 }

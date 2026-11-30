@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'bun:test'
@@ -6,7 +6,7 @@ import { addCommit, syncRepo } from './add'
 import { lineOf, renderView, textAt } from './format'
 import { git } from './git'
 import { markRead } from './inbox'
-import { load, update } from './store'
+import { load, shotsDir, update } from './store'
 import { makeRepo } from './testing'
 import { summary, view } from './view'
 
@@ -208,6 +208,82 @@ test('a feature branch\'s tickets review as one item: read files count in each t
 
     expect(cli('approve', 'featured', key).stderr.toString()).toBe('')
     expect(summary(load('featured')!).items.map(i => [i.key, i.approved])).toEqual([['#21', true], ['#22', true]])
+  }
+  finally { other.cleanup() }
+})
+
+describe('the CLI', () => {
+  const other = makeRepo('checked')
+  const cli = (...args: string[]) => Bun.spawnSync(['bun', join(import.meta.dir, 'cli.ts'), ...args], { stdout: 'pipe', stderr: 'pipe', env: process.env })
+
+  afterAll(() => other.cleanup())
+
+  test('prints null for a repo with no inbox yet, so a caller tells it from a failure without reading the message', () => {
+    other.commit('chore: base', { 'a.ts': 'one\ntwo\n' })
+    const r = cli('inbox', '--repo', other.dir, '--json')
+
+    expect([r.exitCode, r.stdout.toString().trim()]).toEqual([0, 'null'])
+  })
+
+  test('refuses a note whose line, side or author it cannot read, instead of filing it on the whole file', () => {
+    addCommit(other.dir, other.commit('feat: two\n\n#30 - [A] Two', { 'a.ts': 'one\nTWO\n' }))
+
+    expect(cli('note', 'checked', '30', 'a.ts', 'why', '--line', 'abc').stderr.toString()).toContain('--line takes a line number, not abc')
+    expect(cli('note', 'checked', '30', 'a.ts', 'why', '--line', '2', '--side', 'middle').stderr.toString()).toContain('--side is old or new, not middle')
+    expect(cli('note', 'checked', '30', 'a.ts', 'why', '--author', 'bob').stderr.toString()).toContain('--author is claude or me, not bob')
+    expect(load('checked')!.notes).toEqual([])
+  })
+
+  test('resolves the notes still there when one of them was dropped meanwhile', () => {
+    const ids = ['first', 'second'].map(body => JSON.parse(cli('note', 'checked', '30', 'a.ts', body, '--json').stdout.toString()).id as string)
+
+    cli('drop', 'checked', ids[0]!)
+    const r = cli('resolve', 'checked', ...ids)
+
+    expect([r.exitCode, r.stdout.toString().trim()]).toEqual([0, 'resolved 1 of 2'])
+    expect(load('checked')!.notes.map(n => n.state)).toEqual(['resolved'])
+  })
+
+  test('answers --help with its commands, after a command too', () => {
+    const r = cli('inbox', '--help')
+
+    expect(r.exitCode).toBe(0)
+    expect(r.stdout.toString()).toStartWith('review <command>: the per-project review inboxes')
+  })
+
+  test('keeps a shot\'s old picture when the new one cannot be filed', () => {
+    const png = join(other.dir, 'shot.png')
+
+    writeFileSync(png, 'pixels')
+    cli('shot', 'checked', '30', '--label', 'list', '--before', png, '--after', png)
+    const held = load('checked')!.shots[0]!
+    const r = cli('shot', 'checked', '30', '--label', 'list', '--before', png, '--after', join(other.dir, 'missing.png'))
+
+    expect(r.exitCode).toBe(1)
+    expect(load('checked')!.shots[0]).toEqual(held)
+    expect(existsSync(join(shotsDir('checked'), held.before!))).toBe(true)
+  })
+
+  test('names the inbox file that holds no JSON', () => {
+    writeFileSync(join(reviews, 'checked', 'inbox.json'), '{"project": "checked", ')
+
+    expect(() => load('checked')).toThrow(`${join(reviews, 'checked', 'inbox.json')} holds no JSON`)
+  })
+})
+
+test('computes a net diff again when its cached copy was cut short', () => {
+  const other = makeRepo('cached')
+
+  try {
+    other.commit('chore: base', { 'a.ts': 'one\n' })
+    addCommit(other.dir, other.commit('feat: a\n\n#40 - [A] A', { 'a.ts': 'ONE\n' }))
+    const files = view(load('cached')!, '40').files.map(f => [f.path, f.added, f.removed])
+    const cache = join(process.env.XDG_CACHE_HOME!, 'herdr-mods', 'diffs')
+
+    for (const name of readdirSync(cache))
+      writeFileSync(join(cache, name), '{"files": [')
+
+    expect(view(load('cached')!, '40').files.map(f => [f.path, f.added, f.removed])).toEqual(files)
   }
   finally { other.cleanup() }
 })

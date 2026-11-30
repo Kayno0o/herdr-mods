@@ -200,10 +200,9 @@ export default class Review extends View {
       if (messageOf(e) !== this.syncError) notify({ title: "Review", body: `Commits made outside Claude were not filed: ${messageOf(e)}`, level: "warning" });
       this.syncError = messageOf(e);
     }
-    let summary;
-    try { summary = await cli("inbox", "--repo", this.root); }
-    catch (e) {
-      if (!messageOf(e).startsWith("no inbox")) throw e;
+    // null: no commit of this repo filed yet
+    const summary = await cli("inbox", "--repo", this.root);
+    if (!summary) {
       if (stale()) return;
       this.summary = null; this.project = null; this.item = null; this.wantShot = null; this.show([]);
       return;
