@@ -1,13 +1,15 @@
 #!/usr/bin/env bun
 // Files every commit a Claude makes into its project's review inbox, with the terminal that made it, so the Review tab fills as agents work and hands notes back to the right Claude.
 // PostToolUse on Bash finds the commits in the command's output and hands them to a detached copy of itself, which files each.
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { addCommit, syncRepo } from '../review/add'
+import { reviewsDir } from '../review/store'
 
 interface Job { shas: string[], dirs: string[], terminal: string | null }
 
+const LOG_MAX_BYTES = 256 * 1024
 const GIT_COMMIT_LINE = /^\[[^\]\n]*? ([0-9a-f]{7,40})\] /gm
 const GC_LINE = /^([0-9a-f]{7,40}) \S/gm
 const RUNS_GC = /(?:^|[;&|(]\s*)gc\s/m
@@ -67,6 +69,21 @@ function locate(sha: string, dirs: string[], now: number): { sha: string, repo: 
   return null
 }
 
+// What the detached collector could not file, as nothing shows its output: beside the inboxes, started over past 256 KB.
+export const collectLog = () => join(dirname(reviewsDir()), 'collect.log')
+
+function logFailure(what: string, error: unknown) {
+  const file = collectLog()
+  const line = `${new Date().toISOString()} ${what}: ${error instanceof Error ? error.message : String(error)}\n`
+
+  mkdirSync(dirname(file), { recursive: true })
+
+  if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_MAX_BYTES)
+    writeFileSync(file, line)
+  else
+    appendFileSync(file, line)
+}
+
 /** The detached half: files each printed commit, oldest first, with the terminal that made it, then whatever else each folder's branch has unpushed; a merge or a commit that can't be read is skipped. */
 export function collect(job: Job) {
   const now = Date.now() / 1000
@@ -78,8 +95,9 @@ export function collect(job: Job) {
       if (at)
         addCommit(at.repo, at.sha, job.terminal)
     }
-    catch {
+    catch (error) {
       // a merge commit, or an inbox another writer holds too long
+      logFailure(sha, error)
     }
   }
 
@@ -87,8 +105,9 @@ export function collect(job: Job) {
     try {
       syncRepo(dir)
     }
-    catch {
+    catch (error) {
       // not a repo, or an inbox another writer holds too long
+      logFailure(dir, error)
     }
   }
 }

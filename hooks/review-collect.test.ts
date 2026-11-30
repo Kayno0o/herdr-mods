@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
 import { load } from '../review/store'
 import { makeRepo } from '../review/testing'
-import { commitsIn, dirsOf, mayCommit } from './review-collect'
+import { collect, collectLog, commitsIn, dirsOf, mayCommit } from './review-collect'
 
 describe('review-collect', () => {
   test('reads git\'s and gc\'s commit lines, gc\'s only when the command ran gc', () => {
@@ -44,6 +44,34 @@ describe('review-collect', () => {
       delete process.env.HERDR_REVIEWS
       repo.cleanup()
       rmSync(reviews, { recursive: true, force: true })
+    }
+  })
+
+  test('writes down what it could not file, as nothing shows its output, and starts the log over past 256 KB', () => {
+    const data = mkdtempSync(join(tmpdir(), 'review-collect-'))
+    const elsewhere = mkdtempSync(join(tmpdir(), 'not-a-repo-'))
+    const failing = { shas: [], dirs: [elsewhere], terminal: null }
+
+    try {
+      process.env.HERDR_REVIEWS = join(data, 'reviews')
+      mkdirSync(join(data, 'reviews'))
+      writeFileSync(collectLog(), 'earlier\n')
+      collect(failing)
+      const kept = readFileSync(collectLog(), 'utf8')
+
+      writeFileSync(collectLog(), 'x'.repeat(257 * 1024))
+      collect(failing)
+      const restarted = readFileSync(collectLog(), 'utf8')
+
+      expect(kept).toStartWith('earlier\n')
+      expect(kept).toContain(`${elsewhere}: `)
+      expect(restarted).toStartWith(`${new Date().getFullYear()}`)
+      expect(restarted).toContain(`${elsewhere}: `)
+    }
+    finally {
+      delete process.env.HERDR_REVIEWS
+      rmSync(data, { recursive: true, force: true })
+      rmSync(elsewhere, { recursive: true, force: true })
     }
   })
 })

@@ -28,6 +28,8 @@ Keep the checkout where it is: the mods point into it. Setup points the checkout
 
 `Ctrl+Shift+R` opens the current space's Review tab. For the rest, ask Claude: "describe ticket 1234", "file the loose commits", "take the screenshots of ticket 1234".
 
+A commit missing from the tab: the commit hook writes what it could not file to `~/.local/share/herdr-mods/collect.log`.
+
 ## Config
 
 Everything specific to you lives in `~/.config/herdr-mods` (or `$HERDR_MODS_CONFIG`), never in the checkout. `config.json` is optional:
