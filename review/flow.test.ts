@@ -86,6 +86,17 @@ describe('the inbox of a repo', () => {
     expect(renderView(view(load('tilid')!, '1525'))).toContain(`    4 │+four\n${' '.repeat(11)}│ ↳ ${note.id} open by claude: say why`)
   })
 
+  test('numbers hunk lines only, a file\'s --- and +++ header staying out of the rows', () => {
+    const rendered = renderView(view(load('tilid')!, '1525'))
+
+    expect(rendered).not.toContain('│--- a/list.vue')
+    expect(rendered).not.toContain('│+++ b/list.vue')
+  })
+
+  test('points --at text found on two removed lines at the first', () => {
+    expect(lineOf('@@ -1,3 +1,1 @@\n-same\n-same\n+other\n', 'same')).toEqual({ side: 'old', line: 1 })
+  })
+
   test('folds a rebased copy into the commit it replaces', () => {
     git(repo.dir, ['reset', '-q', '--hard', loose])
     git(repo.dir, ['commit', '-q', '--allow-empty', '-m', 'chore: between'])

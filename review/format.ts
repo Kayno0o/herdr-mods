@@ -7,6 +7,31 @@ const PAD = 5
 
 const num = (n: number | null) => (n === null ? '' : String(n)).padStart(PAD)
 
+type DiffLine = { kind: '@', text: string } | { kind: ' ' | '+' | '-', left: number | null, right: number | null, text: string }
+
+// A patch's hunk headers as they are, and each line of a hunk with its number on the old and the new side; file headers and "\ No newline" left out.
+function* diffLines(patch: string): Generator<DiffLine> {
+  let old = 0
+  let next = 0
+  let inHunk = false
+
+  for (const line of patch.split('\n')) {
+    const hunk = HUNK.exec(line)
+
+    if (hunk) {
+      [old, next, inHunk] = [Number(hunk[1]), Number(hunk[2]), true]
+      yield { kind: '@', text: line }
+
+      continue
+    }
+
+    const kind = line[0]
+
+    if (inHunk && (kind === ' ' || kind === '+' || kind === '-'))
+      yield { kind, left: kind === '+' ? null : old++, right: kind === '-' ? null : next++, text: line.slice(1) }
+  }
+}
+
 function noteLine(note: Note) {
   return `${' '.repeat(PAD * 2 + 1)}│ ↳ ${note.id} ${note.state} by ${note.author}: ${note.body.replaceAll('\n', ' ')}`
 }
@@ -46,9 +71,6 @@ export function renderView(view: ItemView): string {
   for (const file of view.files) {
     const notes = view.notes.filter(n => n.repo === file.repo && n.path === file.path)
     const placed = new Set<Note>()
-    let old = 0
-    let next = 0
-    let inHunk = false
 
     out.push('', `=== ${many ? `${file.repo}:` : ''}${file.path} (${file.status}${file.oldPath ? ` from ${file.oldPath}` : ''}, +${file.added} -${file.removed})${file.read ? ' read' : ''}${file.mechanical ? ' mechanical' : ''}${file.why ? `: ${file.why}` : ''}`)
 
@@ -63,27 +85,17 @@ export function renderView(view: ItemView): string {
       continue
     }
 
-    for (const line of file.patch.split('\n')) {
-      const hunk = HUNK.exec(line)
-
-      if (hunk) {
-        [old, next, inHunk] = [Number(hunk[1]), Number(hunk[2]), true]
-        out.push(line)
+    for (const line of diffLines(file.patch)) {
+      if (line.kind === '@') {
+        out.push(line.text)
 
         continue
       }
 
-      if (!inHunk || line === '' || line[0] === '\\')
-        continue
-
-      const kind = line[0]
-      const left = kind === '+' ? null : old++
-      const right = kind === '-' ? null : next++
-
-      out.push(`${num(left)} ${num(right)} │${kind === ' ' ? ' ' : kind}${line.slice(1)}`)
+      out.push(`${num(line.left)} ${num(line.right)} │${line.kind}${line.text}`)
 
       for (const note of notes) {
-        if (!placed.has(note) && ((note.side === 'old' && note.line === left) || (note.side === 'new' && note.line === right))) {
+        if (!placed.has(note) && ((note.side === 'old' && note.line === line.left) || (note.side === 'new' && note.line === line.right))) {
           out.push(noteLine(note))
           placed.add(note)
         }
@@ -99,42 +111,17 @@ export function renderView(view: ItemView): string {
 
 // The line a note's `--at` text points at in a file's diff: the new side first, then a removed line.
 export function lineOf(patch: string, text: string): { side: 'old' | 'new', line: number } | null {
-  let old = 0
-  let next = 0
   let removed: number | null = null
   const wanted = text.trim()
 
-  for (const line of patch.split('\n')) {
-    const hunk = HUNK.exec(line)
-
-    if (hunk) {
-      [old, next] = [Number(hunk[1]), Number(hunk[2])]
-
-      continue
-    }
-
-    if (!old && !next)
+  for (const line of diffLines(patch)) {
+    if (line.kind === '@' || !line.text.trim().includes(wanted))
       continue
 
-    const kind = line[0]
-    const body = line.slice(1).trim()
-
-    if (kind === '-') {
-      if (body.includes(wanted))
-        removed ??= old
-
-      old++
-
-      continue
-    }
-
-    if (kind === '+' || kind === ' ') {
-      if (body.includes(wanted))
-        return { side: 'new', line: next }
-
-      next++
-      old += kind === ' ' ? 1 : 0
-    }
+    if (line.kind === '-')
+      removed ??= line.left
+    else
+      return { side: 'new', line: line.right! }
   }
 
   return removed === null ? null : { side: 'old', line: removed }
@@ -142,31 +129,9 @@ export function lineOf(patch: string, text: string): { side: 'old' | 'new', line
 
 // The text of a diff line, for a note to find it again once later commits moved it.
 export function textAt(patch: string, side: 'old' | 'new', at: number): string | null {
-  let old = 0
-  let next = 0
-
-  for (const line of patch.split('\n')) {
-    const hunk = HUNK.exec(line)
-
-    if (hunk) {
-      [old, next] = [Number(hunk[1]), Number(hunk[2])]
-
-      continue
-    }
-
-    if (!old && !next)
-      continue
-
-    const kind = line[0]
-
-    if (kind !== '-' && kind !== '+' && kind !== ' ')
-      continue
-
-    if ((side === 'old' && kind !== '+' && old === at) || (side === 'new' && kind !== '-' && next === at))
-      return line.slice(1)
-
-    old += kind === '+' ? 0 : 1
-    next += kind === '-' ? 0 : 1
+  for (const line of diffLines(patch)) {
+    if (line.kind !== '@' && (side === 'old' ? line.left : line.right) === at)
+      return line.text
   }
 
   return null
