@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
-import { commitRows, countableArgs, CURRENT, fileTree, FIND_TILIDRC, labelsOf, lanesOf, lineCounts, LOG_FORMAT, logArgs, parseCountable, parseLog, patchChunks, shortAge, ticketLink, tilidUrl, trackerOf } from './graph.js'
+import { branchNames, commitRows, countableArgs, CURRENT, fileTree, FIND_TILIDRC, labelsOf, lanesOf, lineCounts, LOG_FORMAT, logArgs, parseCountable, parseLog, patchChunks, shortAge, ticketLink, tilidUrl, trackerOf } from './graph.js'
 
 // Run from the pre-commit hook, git's own GIT_DIR, GIT_INDEX_FILE and author would point the test repo's commands at this one.
 const gitEnv = Object.fromEntries(Object.entries(Bun.env).filter(([key]) => !key.startsWith('GIT_')))
@@ -185,6 +185,22 @@ describe('parseLog against git', () => {
   })
 })
 
+test('a detached HEAD lists the branches alone, not git\'s "(HEAD detached at …)" line', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'git-branches-'))
+
+  try {
+    const git = (...args: string[]) => Bun.spawnSync(['git', '-c', 'user.name=T', '-c', 'user.email=t@x', ...args], { cwd: dir, env: gitEnv }).stdout.toString()
+
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'first')
+    git('branch', 'feat')
+    git('switch', '-q', '--detach', 'HEAD')
+
+    expect(branchNames(git('branch', '--format=%(refname:short)'))).toEqual(['feat', 'main'])
+  }
+  finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('lineCounts reads git grep\'s counts of the untracked files under 2 MiB, binaries left out', () => {
   const dir = mkdtempSync(join(tmpdir(), 'git-counts-'))
 
@@ -200,10 +216,10 @@ test('lineCounts reads git grep\'s counts of the untracked files under 2 MiB, bi
     const r = Bun.spawnSync(['git', 'grep', '--untracked', '-c', '-I', '-z', '', '--', ...parseCountable(found.stdout.toString())], { cwd: dir, env: gitEnv })
 
     expect(lineCounts(r.stdout.toString())).toEqual({
-      'a b.txt': { add: 3, del: 0, binary: false },
-      '*.md': { add: 1, del: 0, binary: false },
-      '-dash.txt': { add: 2, del: 0, binary: false },
-      'edge.txt': { add: 1048064, del: 0, binary: false },
+      'a b.txt': { add: 3, del: 0 },
+      '*.md': { add: 1, del: 0 },
+      '-dash.txt': { add: 2, del: 0 },
+      'edge.txt': { add: 1048064, del: 0 },
     })
   }
   finally { rmSync(dir, { recursive: true, force: true }) }

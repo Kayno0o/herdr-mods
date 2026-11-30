@@ -51,9 +51,8 @@ export function lanesOf(commits) {
       segs.push([col, 0.5, at, 1, at, dashed]);
     });
     while (lanes.length && lanes.at(-1) === null) lanes.pop();
-    const n = Math.max(before.length, lanes.length, col + 1);
-    width = Math.max(width, n);
-    return { ...c, col, n, segs, merge: c.parents.length > 1 };
+    width = Math.max(width, before.length, lanes.length, col + 1);
+    return { ...c, col, segs, merge: c.parents.length > 1 };
   });
   return { rows, width: Math.min(width, MAX_LANES) };
 }
@@ -65,6 +64,9 @@ function splitRemote(path, remotes) {
 }
 
 /** @typedef {{ kind: "head" | "branch" | "remote" | "tag", name?: string, head?: boolean, remotes?: string[], remote?: string, branch?: string }} Label */
+
+// `git branch --format=%(refname:short)` as branch names; on a detached HEAD git lists `(HEAD detached at …)` too, which is no branch to switch to or merge.
+export const branchNames = (stdout) => stdout.split("\n").filter((name) => name && !name.startsWith("("));
 
 // The labels of a commit from git's full decoration: a detached HEAD first, the checked-out branch, the other local branches with their same-named remotes riding on them, remote-only branches, then tags.
 /** @returns {Label[]} */
@@ -206,7 +208,7 @@ export function numstat(outputs) {
       const [a, d, ...parts] = entry.split("\t");
       if (!parts.length) continue;
       const path = parts.join("\t"), old = stats[path] ?? { add: 0, del: 0 };
-      stats[path] = { add: old.add + (Number(a) || 0), del: old.del + (Number(d) || 0), binary: a === "-" };
+      stats[path] = { add: old.add + (Number(a) || 0), del: old.del + (Number(d) || 0) };
     }
   }
   return stats;
@@ -224,7 +226,7 @@ export function lineCounts(stdout) {
   const counts = {};
   for (const line of stdout.split("\n")) {
     const [path, count] = line.split("\0");
-    if (path && count) counts[path] = { add: Number(count) || 0, del: 0, binary: false };
+    if (path && count) counts[path] = { add: Number(count) || 0, del: 0 };
   }
   return counts;
 }

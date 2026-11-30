@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, v_resizable, resizable_panel } from "gpui-base";
 import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, shared, setShared, run } from "herdr";
-import { CURRENT, logArgs, parseLog, SEARCH_DEPTH, MAX_ROWS, lanesOf, labelsOf, shortAge, fullDate, patchChunks, fileTree, commitRows, numstat, lineCounts, countableArgs, parseCountable, trackerOf, ticketLink, tilidUrl, FIND_TILIDRC } from "./graph.js";
+import { CURRENT, logArgs, parseLog, SEARCH_DEPTH, MAX_ROWS, lanesOf, labelsOf, branchNames, shortAge, fullDate, patchChunks, fileTree, commitRows, numstat, lineCounts, countableArgs, parseCountable, trackerOf, ticketLink, tilidUrl, FIND_TILIDRC } from "./graph.js";
 import { CHANGED, Menu, Dialog, act, openMenu, openDialog, runPlan } from "./overlay.js";
 import { plan } from "./actions.js";
 import { BUN, CLI } from "./paths.js";
@@ -41,6 +41,9 @@ const SIDE_TREE_MIN_W = 700;
 const STACKED_TREE_MAX_H = 128;
 // Past this many new files the rest are listed without reading them, as each one is a read of its own.
 const MAX_FRESH_READ = 100;
+// The changed files listed, past which the rest are counted but not shown.
+const MAX_STATUS = 1000;
+const STATUS_CAP = MAX_STATUS.toLocaleString("en");
 const ICON = (name) => `mods/git/${name}.svg`;
 const clip = (name) => name.length > 22 ? `${name.slice(0, 21)}…` : name;
 const REVIEWS_EVERY_MS = 30000;
@@ -144,7 +147,7 @@ export default class Git extends View {
         if (status.code !== 0) throw new Error(status.stderr);
         const hasHead = head.code === 0;
         const entries = status.stdout.split("\0").filter(Boolean);
-        const untracked = entries.slice(0, 1000).filter((e) => e.startsWith("?? ")).map((e) => e.slice(3));
+        const untracked = entries.slice(0, MAX_STATUS).filter((e) => e.startsWith("?? ")).map((e) => e.slice(3));
         const count = async () => {
           const found = untracked.length ? parseCountable((await exec("find", countableArgs(untracked), { cwd: root, on })).stdout) : [];
           return found.length ? git(["grep", "--untracked", "-c", "-I", "-z", "", "--", ...found]) : { code: 0, stdout: "", stderr: "" };
@@ -156,7 +159,7 @@ export default class Git extends View {
         for (const r of diffs) if (r.code !== 0) throw new Error(r.stderr);
         const stats = { ...numstat(diffs.map((r) => r.stdout)), ...lineCounts(counted.stdout) };
         const files = [];
-        for (const entry of entries.slice(0, 1000)) {
+        for (const entry of entries.slice(0, MAX_STATUS)) {
           const xy = entry.slice(0, 2), path = entry.slice(3), fresh = xy === "??";
           const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
           const s = conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M";
@@ -166,7 +169,9 @@ export default class Git extends View {
           git(["branch", "--show-current"]), git(["branch", "--format=%(refname:short)"]), git(["rev-list", "--left-right", "--count", "@{u}...HEAD"]), git(["remote"]),
           hasHead ? git(logArgs({ scope, remotes, limit, query })) : Promise.resolve({ code: 0, stdout: "", stderr: "" }),
         ]);
-        if (key() !== context) return;
+        // a search or scope changed meanwhile: its own refresh follows this one, and these results would show a moment as its
+        const asked = this.graphSettings;
+        if (key() !== context || this.query !== query || asked.scope !== scope || asked.remotes !== remotes) return;
         if (log.code !== 0) throw new Error(log.stderr);
         const [behind, ahead] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
         const { commits, more, partial } = parseLog(log.stdout, limit, query);
@@ -174,10 +179,10 @@ export default class Git extends View {
         const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
         const current = files.length && !query ? [{ hash: CURRENT, current: true, parents: headHash ? [headHash] : [], subject: "Current", add, del, refs: "" }] : [];
         // A search's matches skip the commits between them, so they list on one lane with no strokes.
-        const graph = query ? { rows: commits.map((c) => ({ ...c, col: 0, n: 1, segs: [], merge: c.parents.length > 1 })), width: 1 } : lanesOf([...current, ...commits]);
+        const graph = query ? { rows: commits.map((c) => ({ ...c, col: 0, segs: [], merge: c.parents.length > 1 })), width: 1 } : lanesOf([...current, ...commits]);
         Object.assign(this, {
-          root, on, hasHead, files, headHash, more, partial, limited: entries.length > 1000, error: null,
-          branch: branch.stdout.trim() || null, branches: list.stdout.split("\n").filter(Boolean), remotes: remoteList.stdout.split("\n").filter(Boolean),
+          root, on, hasHead, files, headHash, more, partial, limited: entries.length > MAX_STATUS, error: null,
+          branch: branch.stdout.trim() || null, branches: branchNames(list.stdout), remotes: remoteList.stdout.split("\n").filter(Boolean),
           behind, ahead, hasUpstream: counts.code === 0, graph,
         });
         // A search whose matches leave out the commit picked shows its first match.
@@ -190,7 +195,7 @@ export default class Git extends View {
         if (!this.selected) this.selected = files.length ? CURRENT : headHash;
         if (this.selected === CURRENT) {
           try { await this.loadCurrent(context); }
-          catch (e) { if (key() === context) this.note = `Cannot preview these changes: ${e}`; }
+          catch (e) { if (key() === context) this.filesView = { hash: CURRENT, error: `Cannot preview these changes: ${e}` }; }
         } else if (this.selected && (lost || !this.details.has(this.selected))) this.showCommit(this.selected, cx);
       } catch (e) { if (key() === context) this.error = String(e); }
       finally { this.loading = false; cx.notify(); if (this.again) this.refresh(cx); }
@@ -201,7 +206,6 @@ export default class Git extends View {
     setShared(PICKS, { ...(shared(PICKS) ?? {}), [this.family.at]: repo });
   }
 
-  // Forgets the repo shown: its files, branch, graph, selection and the diff open.
   // The Tilid project or forge repo a commit's ticket lines open, read once per repo on the repo's own machine, against the forges the review CLI knows here.
   async findTracker(root, on, cx) {
     this.trackerRoot = root; this.tracker = null;
@@ -230,6 +234,7 @@ export default class Git extends View {
     cx.notify();
   }
 
+  // Forgets the repo shown: its files, branch, graph, selection and the diff open.
   clear() {
     this.root = null; this.on = null; this.family = null; this.files = []; this.watched = new Set(); this.limited = false;
     this.branch = null; this.branches = []; this.remotes = []; this.behind = 0; this.ahead = 0; this.hasUpstream = false; this.picking = false;
@@ -272,7 +277,7 @@ export default class Git extends View {
   }
 
   commit(cx) {
-    if (!this.message.trim() || !this.root || this.busy || this.loading || this.context !== key()) return;
+    if (!this.message.trim() || !this.root || this.busy || this.context !== key()) return;
     const context = this.context, staged = this.files.some((f) => f.staged);
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
@@ -292,7 +297,7 @@ export default class Git extends View {
       const known = this.details.get(hash);
       let details, patch;
       try { [details, patch] = await Promise.all([known ?? this.readDetails(show), show("--format=", "--patch", "--no-textconv")]); }
-      catch (e) { if (key() === context && this.selected === hash) { this.note = `Cannot read this commit: ${e}`; cx.notify(); } return; }
+      catch (e) { if (key() === context && this.selected === hash) { this.filesView = { hash, error: `Cannot read this commit: ${e}` }; cx.notify(); } return; }
       if (key() !== context) return;
       if (!known) {
         this.details.set(hash, details);
@@ -359,6 +364,19 @@ export default class Git extends View {
       finally { this.busy = false; this.refresh(cx); cx.notify(); }
     });
     cx.notify();
+  }
+
+  // The branch picker's switch and merge, the same actions as a branch's menu: a merge asks first.
+  pickBranch(id, name, cx) {
+    this.picking = false;
+    act(id, { type: "branch", name, head: name === this.branch, remotes: [] }, this.repo(), cx);
+    cx.notify();
+  }
+
+  // Push with no upstream asks where to, as a branch's menu does, rather than guessing a remote.
+  push(cx) {
+    if (this.hasUpstream || !this.branch || !this.remotes.length) this.act("Push", ["push"], cx);
+    else act("push", { type: "branch", name: this.branch, head: true, remotes: [] }, this.repo(), cx);
   }
 
   // A double-click on a row checks out its first branch other than the current one; a remote branch checks out its local branch, or asks to make one.
@@ -447,7 +465,7 @@ export default class Git extends View {
       .child(div().w(56).flex_none().font_family("JetBrains Mono").text_color(t.dim).child(row.current ? "" : row.hash.slice(0, 8)))
       .child(h_flex().flex_1().min_w(0).gap(5).items_center().overflow_hidden()
         .children(labels.map((label) => this.labelChip(label, row, t)))
-        .child(div().flex_1().min_w(0).truncate().when(row.current || row.merge, (e) => e.text_color(t.muted)).when(head, (e) => e.font_semibold()).child(row.current ? `Current · ${this.files.length} files` : row.subject)))
+        .child(div().flex_1().min_w(0).truncate().when(row.current || row.merge, (e) => e.text_color(t.muted)).when(head, (e) => e.font_semibold()).child(row.current ? `Current · ${this.limited ? `${STATUS_CAP}+` : this.files.length} files` : row.subject)))
       .when(Boolean(row.current), (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${row.add}`)).child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${row.del}`)))
       .when(!row.current, (e) => e.child(div().flex_none().text_color(t.dim).child(shortAge(row.ts))));
   }
@@ -509,7 +527,8 @@ export default class Git extends View {
   filesBody(t) {
     const view = this.filesView?.hash === this.selected ? this.filesView : null;
     const empty = (text) => div().flex_1().min_h(0).px(12).py(8).text_size(11).text_color(t.dim).child(text);
-    if (!view) return empty("Loading files…");
+    if (!view) return empty(this.selected ? "Loading files…" : "");
+    if (view.error) return empty(view.error).text_color(t.ansi1);
     if (!view.rows.length) return empty("No file changed");
     const current = view.hash === CURRENT, narrow = this.width > 0 && this.width < SIDE_TREE_MIN_W;
     const counts = (f) => [f.add > 0 && div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`), f.del > 0 && div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)].filter(Boolean);
@@ -523,7 +542,7 @@ export default class Git extends View {
         .child(div().flex_1().min_w(0).truncate().child(r.name))
         .children(counts(r.file))
       : div().id(`tree-dir-${i}`).h(24).flex_none().pl(8 + r.depth * 12).pr(8).flex().items_center().text_color(t.dim).child(div().truncate().child(`${r.name}/`)));
-    if (current && this.limited) rows.push(div().h(24).flex_none().px(8).flex().items_center().text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files"));
+    if (current && this.limited) rows.push(div().h(24).flex_none().px(8).flex().items_center().text_size(11).text_color(t.dim).child(`Showing the first ${STATUS_CAP} changed files`));
     // A box of its own size clips the scrolling list, so the diffs below a stacked tree never draw over its last rows
     const list = v_flex().id("files-tree").size_full().overflow_y_scrollbar().p(4).text_size(12).children(rows);
     const tree = narrow
@@ -547,8 +566,8 @@ export default class Git extends View {
   }
 
   diffRow({ kind, number, text }, t) {
-    if (kind === "@") return div().w_full().px(12).h(20).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-    return h_flex().w_full().h(20).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
+    if (kind === "@") return div().w_full().px(12).h(DIFF_ROW_H).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
+    return h_flex().w_full().h(DIFF_ROW_H).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(30).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
       .child(div().flex_1().min_w(0).truncate().child(text));
   }
@@ -576,7 +595,7 @@ export default class Git extends View {
     if (key() !== this.context) this.refresh(cx);
     if (shared(CHANGED) !== this.changedSeen) { this.changedSeen = shared(CHANGED); this.refresh(cx); }
     const t = theme(), { scope, remotes } = this.graphSettings, current = this.selected === CURRENT;
-    const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
+    const enabled = Boolean(this.message.trim() && this.root && !this.busy);
     const segment = (id, label, on, onClick) => div().id(id).h(22).px(9).flex().items_center().rounded(5).text_size(11.5).cursor_pointer().when(on, (e) => e.bg(t.raised).border_1().border_color(t.border)).text_color(on ? t.foreground : t.muted).on_click((_e, cx) => onClick(cx)).child(label);
     return v_flex().id("changes").relative().size_full().min_h(0).rounded(4).overflow_hidden().bg(t.chrome).border_1().border_color(t.border).child(div().absolute().top(0).left(20).w(32).h(1).bg(t.accent)).text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_size_change((size, cx) => {
@@ -594,10 +613,10 @@ export default class Git extends View {
         .child(div().flex_1())
         .when(this.remotes.length > 0, (e) => e.child(this.button("fetch", this.busy ? "…" : "Fetch", (cx) => this.act("Fetch", ["fetch", "--all", "--prune"], cx), t)))
         .child(this.button("pull", this.behind ? `Pull ↓${this.behind}` : "Pull", (cx) => this.act("Pull", ["pull", "--ff-only"], cx), t))
-        .child(this.button("push", this.ahead ? `Push ↑${this.ahead}` : "Push", (cx) => this.act("Push", this.hasUpstream ? ["push"] : ["push", "-u", "origin", "HEAD"], cx), t, Boolean(this.ahead || (!this.hasUpstream && this.remotes.length)))))
+        .child(this.button("push", this.ahead ? `Push ↑${this.ahead}` : "Push", (cx) => this.push(cx), t, Boolean(this.ahead || (!this.hasUpstream && this.remotes.length)))))
       .child(h_flex().flex_none().h(34).px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(segment("scope-all", "All branches", scope !== "current", (cx) => this.setting({ scope: "all" }, cx)))
-        .child(segment("scope-current", "Current", scope === "current", (cx) => this.setting({ scope: "current" }, cx)))
+        .child(segment("scope-current", "This branch", scope === "current", (cx) => this.setting({ scope: "current" }, cx)))
         .when(this.remotes.length > 0 && scope !== "current", (e) => e.child(h_flex().id("remotes").ml(8).gap(5).items_center().text_size(11.5).text_color(t.muted).cursor_pointer().on_click((_e, cx) => this.setting({ remotes: !remotes }, cx))
           .child(div().size(13).flex().items_center().justify_center().rounded(3).border_1().border_color(remotes ? t.accent : t.border).when(remotes, (x) => x.bg(t.accent)).text_size(9).text_color(t.background).child(remotes ? "✓" : ""))
           .child("Remotes")))
@@ -606,7 +625,7 @@ export default class Git extends View {
         .child(this.button("stash", "Stash", (cx) => this.act("Stash", ["stash", "push", "-u"], cx), t))
         .child(this.button("pop", "Pop", (cx) => this.act("Pop", ["stash", "pop"], cx), t)))
       .when(this.picking, (e) => e.child(v_flex().id("branches").flex_none().max_h(180).overflow_y_scrollbar().p(6).gap(2).border_b(1).border_color(t.border)
-        .children((this.branches ?? []).map((b) => div().id(`br-${b}`).h(26).px(8).flex().items_center().rounded(6).text_size(12).when(b === this.branch, (x) => x.text_color(t.accent)).cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => this.act("Switch", ["switch", b], cx)).child(div().flex_1().child(b)).when(b !== this.branch, (x) => x.child(div().id(`merge-${b}`).px(6).rounded(4).text_size(11).text_color(t.muted).hover((y) => y.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); this.act("Merge", ["merge", b], cx); }).child("merge")))))
+        .children((this.branches ?? []).map((b) => div().id(`br-${b}`).h(26).px(8).flex().items_center().rounded(6).text_size(12).when(b === this.branch, (x) => x.text_color(t.accent)).cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => this.pickBranch("checkout", b, cx)).child(div().flex_1().child(b)).when(b !== this.branch, (x) => x.child(div().id(`merge-${b}`).px(6).rounded(4).text_size(11).text_color(t.muted).hover((y) => y.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); this.pickBranch("merge", b, cx); }).child("merge")))))
         .child(div().id("new-branch").h(28).px(8).flex().items_center().rounded(6).border_1().border_color(t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.branchInput).h_full().text_size(12).text_color(t.foreground)))))
       // The graph and the pane below it share a divider to drag, the graph's height kept in the settings
       .child(v_resizable("git-split").flex_1().min_h(0).on_resize((sizes) => setShared(SETTINGS, { ...this.graphSettings, graphHeight: Math.round(sizes[0]) }))
