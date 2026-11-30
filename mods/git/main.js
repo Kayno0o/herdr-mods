@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, v_resizable, resizable_panel } from "gpui-base";
 import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, shared, setShared, run } from "herdr";
-import { CURRENT, logArgs, parseLog, SEARCH_DEPTH, lanesOf, labelsOf, shortAge, fullDate, patchChunks, fileTree, commitRows, numstat, lineCounts, countableArgs, parseCountable, trackerOf, ticketLink, tilidUrl, FIND_TILIDRC } from "./graph.js";
+import { CURRENT, logArgs, parseLog, SEARCH_DEPTH, MAX_ROWS, lanesOf, labelsOf, shortAge, fullDate, patchChunks, fileTree, commitRows, numstat, lineCounts, countableArgs, parseCountable, trackerOf, ticketLink, tilidUrl, FIND_TILIDRC } from "./graph.js";
 import { CHANGED, Menu, Dialog, act, openMenu, openDialog, runPlan } from "./overlay.js";
 import { plan } from "./actions.js";
 import { BUN, CLI } from "./paths.js";
@@ -28,6 +28,8 @@ const LANE_KEYS = ["accent", "ansi2", "ansi5", "ansi3", "ansi6", "ansi1", "ansi4
 const LANE_W = 12;
 const ROW_H = 22;
 const PAGE = 300;
+// The graph's list also holds the Current row and the row below the last commit.
+const MAX_COMMITS = MAX_ROWS - 2;
 const MORE = "more";
 const SETTINGS = "git.graph";
 const MAX_DETAILS = 200;
@@ -394,8 +396,8 @@ export default class Git extends View {
   }
 
   nextPage(cx) {
-    if (this.loading || this.limit > (this.graph?.rows.length ?? 0)) return;
-    this.limit += PAGE;
+    if (this.loading || this.limit > (this.graph?.rows.length ?? 0) || this.limit >= MAX_COMMITS) return;
+    this.limit = Math.min(this.limit + PAGE, MAX_COMMITS);
     this.refresh(cx);
   }
 
@@ -456,6 +458,7 @@ export default class Git extends View {
     const more = () => { this.async.timer.after(0, (cx) => this.nextPage(cx)); return div(); };
     const item = (i) => i < rows.length ? this.graphRow(rows[i], t, width)
       : !this.more ? div().h(ROW_H).flex_none().px(8).flex().items_center().text_color(t.dim).child(`Searched the latest ${SEARCH_DEPTH.toLocaleString("en")} commits`)
+      : this.limit >= MAX_COMMITS ? div().h(ROW_H).flex_none().px(8).flex().items_center().text_color(t.dim).child(`Showing the latest ${MAX_COMMITS.toLocaleString("en")} commits: search to find older ones`)
       : more().h(ROW_H).flex_none().px(8).flex().items_center().rounded(4).text_color(t.accent).cursor_pointer().hover((x) => x.bg(t.hover)).child(this.loading ? "Loading more commits…" : `Load ${PAGE} more commits`);
     return div().relative().size_full().px(6).py(4).border_b(1).border_color(t.border)
       .font_family(settings().font_family ?? "JetBrains Mono").text_size(11)

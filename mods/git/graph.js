@@ -175,17 +175,25 @@ export function fileTree(files) {
   return { rows, order };
 }
 
-// Every file of a change stacked as a header row then its numbered diff rows, the diffs past `budget` lines left out; `starts` is each file's header index.
-export function commitRows(files, budget = 20000) {
+// The most rows a virtual list takes: gpui refuses an item_sizes of more, and the view then stops redrawing.
+export const MAX_ROWS = 10000;
+
+// Every file of a change stacked as a header row then its numbered diff rows, at most `max` rows; `starts` is each file's header index.
+// Each file keeps its header and one row, the notice its diff was left out when the rest would not fit; past as many files as that holds, one last row says how many more there are and their jumps land on it.
+export function commitRows(files, max = MAX_ROWS) {
   const rows = [], starts = [];
-  let left = budget;
-  for (const file of files) {
+  const fit = files.length * 2 <= max ? files.length : Math.floor((max - 1) / 2);
+  const ending = fit < files.length ? 1 : 0;
+  for (const [i, file] of files.slice(0, fit).entries()) {
     starts.push(rows.length);
     rows.push({ kind: "file", file });
-    const lines = cut(file.lines);
-    if (lines.length > left) { rows.push({ kind: "", text: "Diff left out: too many changed lines to show at once" }); left = 0; continue; }
-    left -= lines.length;
-    rows.push(...diffRows(lines));
+    const lines = cut(file.lines), kept = (fit - i - 1) * 2 + ending;
+    if (rows.length + lines.length + kept > max) rows.push({ kind: "", text: "Diff left out: too many changed lines to show at once" });
+    else rows.push(...diffRows(lines));
+  }
+  if (ending) {
+    starts.push(...files.slice(fit).map(() => rows.length));
+    rows.push({ kind: "", text: `${files.length - fit} more ${files.length - fit === 1 ? "file" : "files"} left out: too many to show at once` });
   }
   return { rows, starts };
 }

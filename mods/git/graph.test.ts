@@ -315,10 +315,31 @@ describe('commitRows', () => {
     expect(starts).toEqual([0, 4])
   })
 
-  test('leaves out the diffs past its line budget, keeping every file\'s header', () => {
-    const file = (path: string) => ({ path, status: 'M', add: 3, del: 0, lines: ['@@ -0,0 +1,3 @@', '+1', '+2', '+3'] })
-    const { rows } = commitRows([file('a'), file('b')], 5)
+  test('leaves out a diff that would take it past its rows, headers and notices counted, keeping every file\'s header', () => {
+    const file = (path: string, size = 3) => ({ path, status: 'M', add: size, del: 0, lines: ['@@ -0,0 +1 @@', ...Array.from({ length: size }, (_, i) => `+${i + 1}`)] })
+    const { rows } = commitRows([file('a'), file('b'), file('c', 1)], 10)
 
-    expect(rows.map(r => r.kind === 'file' ? r.file.path : r.text)).toEqual(['a', '@@ -0,0 +1,3 @@', '1', '2', '3', 'b', 'Diff left out: too many changed lines to show at once'])
+    expect(rows.map(r => r.kind === 'file' ? r.file.path : r.text)).toEqual(['a', '@@ -0,0 +1 @@', '1', '2', '3', 'b', 'Diff left out: too many changed lines to show at once', 'c', '@@ -0,0 +1 @@', '1'])
+  })
+
+  test('past as many files as the rows hold, says how many more were left out and sends their jumps there', () => {
+    const file = (path: string) => ({ path, status: 'A', add: 0, del: 0, lines: ['Binary file · no text diff'] })
+    const { rows, starts } = commitRows(['a', 'b', 'c', 'd', 'e', 'f'].map(file), 7)
+
+    expect(rows.map(r => r.kind === 'file' ? r.file.path : r.text)).toEqual(['a', 'Binary file · no text diff', 'b', 'Binary file · no text diff', 'c', 'Binary file · no text diff', '3 more files left out: too many to show at once'])
+    expect(starts).toEqual([0, 2, 4, 6, 6, 6])
+  })
+
+  test('keeps the row saying how many more files there are, even when the last file shown could fill it', () => {
+    const file = (path: string, lines = ['Binary file · no text diff']) => ({ path, status: 'A', add: 0, del: 0, lines })
+    const { rows } = commitRows([file('a'), file('b'), file('c', ['@@ -0,0 +1 @@', '+1']), file('d')], 7)
+
+    expect(rows.map(r => r.kind === 'file' ? r.file.path : r.text)).toEqual(['a', 'Binary file · no text diff', 'b', 'Binary file · no text diff', 'c', 'Diff left out: too many changed lines to show at once', '1 more file left out: too many to show at once'])
+  })
+
+  test('a change that fits is never cut', () => {
+    const file = (path: string) => ({ path, status: 'A', add: 0, del: 0, lines: ['Binary file · no text diff'] })
+
+    expect(commitRows([file('a'), file('b')], 4).rows.map(r => r.kind === 'file' ? r.file.path : r.text)).toEqual(['a', 'Binary file · no text diff', 'b', 'Binary file · no text diff'])
   })
 })
