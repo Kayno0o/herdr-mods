@@ -112,7 +112,11 @@ if (existsSync(join(homedir(), '.claude'))) {
 }
 
 // `review shoot` drives the Chromium build this playwright-core expects; Playwright skips the download when it is already there.
-const browser = Bun.spawnSync([process.execPath, join(REPO, 'node_modules', 'playwright-core', 'cli.js'), 'install', '--no-progress', 'chromium'], { stdout: 'pipe', stderr: 'pipe' })
+// The git hooks pass --hook and leave it out: offline, a missing Chromium would hold every commit while the download retries.
+if (!Bun.argv.includes('--hook')) {
+  const browser = Bun.spawnSync([process.execPath, join(REPO, 'node_modules', 'playwright-core', 'cli.js'), 'install', '--no-progress', 'chromium'], { stdout: 'pipe', stderr: 'pipe' })
 
-report.push(browser.success ? 'chromium: ready for review shoot' : `chromium: download failed, review shoot will not run until it succeeds\n  ${browser.stderr.toString().trim()}`)
+  report.push(browser.success ? 'chromium: ready for review shoot' : `chromium: download failed, review shoot will not run until it succeeds\n  ${browser.stderr.toString().trim()}`)
+}
+
 console.log(report.join('\n'))
