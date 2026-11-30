@@ -36,9 +36,14 @@ function write<T>(path: string, merged: Merged<T>, what: string) {
 }
 
 const mods = readdirSync(join(REPO, 'mods'), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
+// without Herdr's home there is no app to install into: the Claude half still goes in
+const herdr = existsSync(HERDR)
 let wantedKeys: Keys = {}
 
-for (const mod of mods) {
+if (!herdr)
+  report.push(`Herdr: no ${HERDR}, the mods are left out: start Herdr once, then run setup again`)
+
+for (const mod of herdr ? mods : []) {
   if (mod in shipped)
     throw new Error(`Herdr ships a mod named ${mod}: rename this repo's one`)
 
@@ -70,7 +75,8 @@ else if (hooksPath !== 'githooks') {
 
 const keysFile = join(HERDR, 'keys.json')
 
-write(keysFile, mergeKeys(readJson<Keys>(keysFile, {}), wantedKeys), 'keys.json')
+if (herdr)
+  write(keysFile, mergeKeys(readJson<Keys>(keysFile, {}), wantedKeys), 'keys.json')
 
 // The shoot presets in the config folder import `herdr-mods/shoot/types` through this link, wherever this checkout sits
 const PACKAGE_LINK = join(configDir(), 'node_modules', 'herdr-mods')
@@ -83,13 +89,18 @@ report.push(`presets: ${join(configDir(), 'presets')} imports herdr-mods from th
 
 const layout = readJson<{ layout?: string }>(join(HERDR, 'shared.json'), {}).layout ?? 'main'
 
+const layoutFile = join(HERDR, 'layouts', `${layout}.json`)
+
 if (`layout:${layout}` in shipped) {
   report.push(`layout ${layout} is Herdr's own and is replaced on every start: clone it, then run setup again`)
   report.push(`  herdr-app do layout.clone '{"name":"${layout}","as":"${layout}-mods"}'`)
 }
+// patched, never written from nothing: a file holding only the review block would stand in for the whole layout
+else if (!existsSync(layoutFile)) {
+  if (herdr)
+    report.push(`layout ${layout}: no ${layoutFile} yet, start Herdr once, then run setup again`)
+}
 else {
-  const layoutFile = join(HERDR, 'layouts', `${layout}.json`)
-
   write(layoutFile, patchLayout(readJson(layoutFile, {})), `layout ${layout}`)
 }
 

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 const MODS = join(import.meta.dir, '..', 'mods')
 
 if (!Bun.which('herdr-app')) {
-  console.log('herdr-app is not installed here, the mods are left unchecked')
+  console.error('herdr-app is not installed here: the mods are left unchecked')
   process.exit(0)
 }
 
