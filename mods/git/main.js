@@ -3,7 +3,7 @@
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, v_resizable, resizable_panel } from "gpui-base";
-import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, shared, setShared, run } from "herdr";
+import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, shared, setShared } from "herdr";
 import { CURRENT, logArgs, parseLog, SEARCH_DEPTH, MAX_ROWS, lanesOf, labelsOf, branchNames, shortAge, fullDate, patchChunks, fileTree, commitRows, numstat, lineCounts, countableArgs, parseCountable, trackerOf, ticketLink, tilidUrl, FIND_TILIDRC } from "./graph.js";
 import { CHANGED, Menu, Dialog, act, openMenu, openDialog, runPlan } from "./overlay.js";
 import { plan } from "./actions.js";
@@ -46,10 +46,7 @@ const MAX_STATUS = 1000;
 const STATUS_CAP = MAX_STATUS.toLocaleString("en");
 const ICON = (name) => `mods/git/${name}.svg`;
 const clip = (name) => name.length > 22 ? `${name.slice(0, 21)}…` : name;
-const REVIEWS_EVERY_MS = 30000;
 const SEARCH_DELAY_MS = 200;
-// The review mod opens or reuses the space's Review tab on what this asks for.
-const openReview = (extra) => { setShared("review.request", { ...extra, at: Date.now() }); run("review.request"); };
 // The forges and default Tilid instance of the user's config, kept once read: they change only when the user edits it, and a reload of the mod picks that up. A failed read is asked again by the next repo.
 const NO_TRACKERS = { forges: {}, tilid: null };
 let known = null;
@@ -192,7 +189,6 @@ export default class Git extends View {
         if (lost) { this.selected = commits[0].hash; this.note = null; }
         this.watch([root, ...(common && !common.startsWith(`${root}/`) ? [common] : [])], cx);
         if (this.trackerRoot !== root) cx.spawn((cx) => this.findTracker(root, on, cx));
-        if (!on && (this.reviewsRoot !== root || Date.now() - this.reviewsAt > REVIEWS_EVERY_MS)) cx.spawn((cx) => this.findReviews(root, cx));
         if (this.selected === CURRENT && !files.length) this.selected = null;
         if (!this.selected) this.selected = files.length ? CURRENT : headHash;
         if (this.selected === CURRENT) {
@@ -208,7 +204,7 @@ export default class Git extends View {
     setShared(PICKS, { ...(shared(PICKS) ?? {}), [this.family.at]: repo });
   }
 
-  // The Tilid project or forge repo a commit's ticket lines open, read once per repo on the repo's own machine, against the forges the review CLI knows here.
+  // The Tilid project or forge repo a commit's ticket lines open, read once per repo on the repo's own machine, against the forges the trackers script knows here.
   async findTracker(root, on, cx) {
     this.trackerRoot = root; this.tracker = null;
     const [origin, rc, known] = await Promise.all([
@@ -218,21 +214,6 @@ export default class Git extends View {
     ]);
     if (this.trackerRoot !== root) return;
     this.tracker = trackerOf(tilidUrl(rc.code === 0 ? rc.stdout : "", known.tilid), origin.code === 0 ? origin.stdout : "", known.forges);
-    cx.notify();
-  }
-
-  // The review inbox item (ticket or loose commit) holding each of the repo's commits, with its open notes.
-  async findReviews(root, cx) {
-    this.reviewsRoot = root; this.reviewsAt = Date.now();
-    const byHash = new Map();
-    try {
-      const r = CLI ? await exec(BUN, [CLI, "inbox", "--repo", root, "--json"]) : null;
-      for (const item of r?.code === 0 ? JSON.parse(r.stdout)?.items ?? [] : []) {
-        for (const c of item.commits) byHash.set(c.sha, { key: item.key, label: item.ticket ? `#${item.ticket.number}` : item.key.slice(0, 8), open: item.open, approved: item.approved });
-      }
-    } catch { /* no inbox for this repo */ }
-    if (this.reviewsRoot !== root) return;
-    this.reviews = byHash;
     cx.notify();
   }
 
@@ -516,16 +497,10 @@ export default class Git extends View {
           .child(div().w(58).flex_none().text_color(t.dim).child("Changes"))
           .child(div().text_color(t.muted).child(`${info.files.length} ${info.files.length === 1 ? "file" : "files"}`))
           .child(div().text_color(t.ansi2).child(`+${info.files.reduce((n, f) => n + f.add, 0)}`))
-          .child(div().text_color(t.ansi1).child(`−${info.files.reduce((n, f) => n + f.del, 0)}`))))
-        .when(Boolean(this.reviews?.get(row.hash)), (e) => {
-          const review = this.reviews.get(row.hash);
-          return e.child(h_flex().id("in-review").gap(8).cursor_pointer().tooltip("Open it in the Review tab").on_click(() => openReview({ item: review.key, commit: row.hash, root: this.root }))
-            .child(div().w(58).flex_none().text_color(t.dim).child("Review"))
-            .child(div().text_color(review.open ? t.ansi3 : review.approved ? t.ansi2 : t.accent).child(review.open ? `${review.label} · ${review.open} open ${review.open === 1 ? "note" : "notes"}` : review.approved ? `${review.label} · approved` : review.label)));
-        }));
+          .child(div().text_color(t.ansi1).child(`−${info.files.reduce((n, f) => n + f.del, 0)}`)))));
   }
 
-  // The picked commit or Current the way Review shows a change: its files as a tree to jump from, beside every diff stacked in the tree's order, or above them in a narrow pane.
+  // The picked commit or Current: its files as a tree to jump from, beside every diff stacked in the tree's order, or above them in a narrow pane.
   filesBody(t) {
     const view = this.filesView?.hash === this.selected ? this.filesView : null;
     const empty = (text) => div().flex_1().min_h(0).px(12).py(8).text_size(11).text_color(t.dim).child(text);
@@ -623,7 +598,6 @@ export default class Git extends View {
           .child(div().size(13).flex().items_center().justify_center().rounded(3).border_1().border_color(remotes ? t.accent : t.border).when(remotes, (x) => x.bg(t.accent)).text_size(9).text_color(t.background).child(remotes ? "✓" : ""))
           .child("Remotes")))
         .child(div().id("search").flex_1().min_w(90).h(24).mx(6).px(8).flex().items_center().rounded(6).border_1().border_color(this.searching ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.searchInput).h_full().text_size(11.5).text_color(t.foreground)))
-        .child(this.button("review", "Review", () => openReview({ root: this.root }), t))
         .child(this.button("stash", "Stash", (cx) => this.act("Stash", ["stash", "push", "-u"], cx), t))
         .child(this.button("pop", "Pop", (cx) => this.act("Pop", ["stash", "pop"], cx), t)))
       .when(this.picking, (e) => e.child(v_flex().id("branches").flex_none().max_h(180).overflow_y_scrollbar().p(6).gap(2).border_b(1).border_color(t.border)

@@ -233,7 +233,6 @@ export function lineCounts(stdout) {
 
 const TICKET_LINE = /^(?:([\w.-]+\/[\w.-]+))?#(\d+) - \S/;
 // An origin's host and owner/repo, over ssh (scp-like or ssh://, a port either way) or http(s).
-// the same rule as the review CLI's (review/tilid.ts): the mod cannot import from outside its folder
 const TILID_INSTANCE = /^[a-z0-9-]+$/i;
 const REMOTE = /^(?:[\w.-]+@|ssh:\/\/(?:[\w.-]+@)?|https?:\/\/(?:[^@/]+@)?)([\w.-]+)(?::\d+)?[:/](?:\d+\/)?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
 
@@ -246,7 +245,7 @@ export const FIND_TILIDRC = `for d in "$PWD" "$(dirname "$(git rev-parse --path-
   done
 done`;
 
-// A .tilidrc's project page: its `project` is the project's code, on its `instance`, else the one `review trackers` names.
+// A .tilidrc's project page: its `project` is the project's code, on its `instance`, else the one scripts/trackers.ts names.
 /** @param {string | null} [defaultInstance] */
 export function tilidUrl(rc, defaultInstance = null) {
   const values = Object.fromEntries((rc ?? "").split("\n").map((line) => line.trim().match(/^(\w+)\s*=\s*(.*?)\s*$/)).filter(Boolean).map((m) => [m[1], m[2]]));

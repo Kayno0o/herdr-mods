@@ -1,7 +1,6 @@
-// A docker checkout often holds the app's own repos as gitignored folders (shop-docker/shop): its family is the outer repo and the ones nested up to three levels below it, and the Changes pane and the Review tab show the one picked among them.
-// Kept identical in mods/git and mods/review, since a mod cannot import from another's folder.
+// A docker checkout often holds the app's own repos as gitignored folders (shop-docker/shop): its family is the outer repo and the ones nested up to three levels below it, and the Changes pane shows the one picked among them.
 
-// shared(PICKS)[`${machine}:${found}`] is the family member last picked, by either mod, while the focus was in the repo `found`.
+// shared(PICKS)[`${machine}:${found}`] is the family member last picked, while the focus was in the repo `found`.
 export const PICKS = "git.repo";
 
 // Every .git below the folder, dependencies and dot folders (worktrees, caches) left out.
@@ -9,7 +8,7 @@ export const NESTED = "find . -maxdepth 4 \\( -name node_modules -o -name vendor
 
 export const pickKey = (on, found) => `${on ?? ""}:${found}`;
 
-// The folder the focus is in: the focused terminal's; with a mod pane focused (the Git or Review tab itself, which has none), the space's latest agent's, else one of its terminals', else the space's own folder.
+// The folder the focus is in: the focused terminal's; with a mod pane focused (the Git tab itself, which has none), the space's latest agent's, else one of its terminals', else the space's own folder.
 export function folderOf(space, f, panes, agents) {
   const pane = f?.pane ? panes.find((p) => p.pane === f.pane) : null;
   if (pane?.cwd || f?.cwd) return pane?.cwd || f.cwd;

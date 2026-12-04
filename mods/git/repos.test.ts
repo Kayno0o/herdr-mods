@@ -1,8 +1,54 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
-import { makeRepo } from '../../review/testing'
 import { choose, familyOf, folderOf, repoName } from './repos.js'
+
+// A throwaway git repo, isolated from the person's git config and a GIT_DIR a hook may have exported.
+function makeRepo(name = 'repo') {
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('GIT_'))
+      delete process.env[key]
+  }
+
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'repos-')))
+  const dir = join(root, name)
+  let tick = 1_800_000_000
+
+  const git = (...args: string[]) => {
+    const r = Bun.spawnSync(['git', '-C', dir, ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: `@${tick} +0000`, GIT_COMMITTER_DATE: `@${tick} +0000` } })
+
+    if (r.exitCode !== 0)
+      throw new Error(r.stderr.toString())
+
+    return r.stdout.toString().trim()
+  }
+
+  mkdirSync(dir)
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Test')
+  git('config', 'user.email', 'test@localhost')
+
+  return {
+    dir,
+    commit(message: string, files: Record<string, string>) {
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true })
+        writeFileSync(join(dir, path), text)
+      }
+
+      tick += 60
+      git('add', '--', ...Object.keys(files))
+      git('commit', '-q', '-m', message)
+
+      return git('rev-parse', 'HEAD')
+    },
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
 
 function run(cmd: string, args: string[], cwd: string) {
   const r = Bun.spawnSync([cmd, ...args], { cwd, env: process.env })
@@ -37,10 +83,6 @@ describe('a repo family', () => {
     expect(choose(family, '/w/d/app', null, { '/w/d/api': 3 })).toBe('/w/d/app')
     expect(choose(family, '/w/d', null, { '/w/d/api': 3, '/w/d/app': 1 })).toBe('/w/d/api')
     expect(choose(family, '/w/d', '/gone', {})).toBe('/w/d')
-  })
-
-  test('the review mod carries the same copy', () => {
-    expect(readFileSync(join(import.meta.dir, '../review/repos.js'), 'utf8')).toBe(readFileSync(join(import.meta.dir, 'repos.js'), 'utf8'))
   })
 })
 

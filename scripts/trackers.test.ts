@@ -1,17 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'bun:test'
-import { configDir, loadConfig, tilidAdvance } from './config'
-import { forgeLinks, hostsIn, knownForges } from './forge'
-import { parseTilidrc } from './store'
-import './testing'
+import { forgeLinks, hostsIn, knownForges, loadConfig } from './trackers'
 
-const home = mkdtempSync(join(tmpdir(), 'review-xdg-'))
-const config = mkdtempSync(join(tmpdir(), 'review-config-'))
+const home = mkdtempSync(join(tmpdir(), 'trackers-xdg-'))
+const config = mkdtempSync(join(tmpdir(), 'trackers-config-'))
 const configJson = join(config, 'config.json')
 
-// a folder of its own, whatever another test file wrote into the one testing.ts set up
 process.env.HERDR_MODS_CONFIG = config
 
 afterAll(() => {
@@ -20,50 +16,16 @@ afterAll(() => {
 })
 
 describe('the config', () => {
-  test('lives in $HERDR_MODS_CONFIG, else under $XDG_CONFIG_HOME, else under ~/.config', () => {
-    const was = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
-
-    try {
-      expect(configDir()).toBe(config)
-      delete process.env.HERDR_MODS_CONFIG
-      process.env.XDG_CONFIG_HOME = '/xdg'
-      expect(configDir()).toBe('/xdg/herdr-mods')
-      delete process.env.XDG_CONFIG_HOME
-      expect(configDir()).toBe(join(homedir(), '.config', 'herdr-mods'))
-    }
-    finally {
-      process.env.HERDR_MODS_CONFIG = config
-
-      if (was.XDG_CONFIG_HOME !== undefined)
-        process.env.XDG_CONFIG_HOME = was.XDG_CONFIG_HOME
-    }
-  })
-
-  test('is empty without a config.json, and moves no Tilid ticket until it names both statuses', () => {
+  test('is empty without a config.json', () => {
     expect(loadConfig()).toEqual({})
-    expect(tilidAdvance()).toBeNull()
-    expect(tilidAdvance({ tilid: { reviewStatus: 'In review' } })).toBeNull()
-    expect(tilidAdvance({ tilid: { reviewStatus: 'In review', afterReviewStatus: 'Ready' } })).toEqual({ from: 'In review', to: 'Ready' })
-  })
-
-  test('puts a .tilidrc naming no instance on the config\'s default one, and on none without it', () => {
-    expect(parseTilidrc('project=Shop\n', 'acme')).toEqual({ instance: 'acme', code: 'Shop' })
-    expect(parseTilidrc('instance=other\nproject=Shop\n', 'acme')).toEqual({ instance: 'other', code: 'Shop' })
-    expect(parseTilidrc('project=Shop\n', undefined)).toBeNull()
-  })
-
-  test('takes no Tilid from a .tilidrc whose instance is not a bare subdomain', () => {
-    expect(parseTilidrc('instance=evil.example#\nproject=Shop\n', 'acme')).toBeNull()
-    expect(parseTilidrc('instance=evil.example/x?\nproject=Shop\n', 'acme')).toBeNull()
-    expect(parseTilidrc('instance=my-team2\nproject=Shop\n', 'acme')).toEqual({ instance: 'my-team2', code: 'Shop' })
   })
 
   test('names its file when it holds no JSON, and the setting of the wrong type', () => {
     try {
       writeFileSync(configJson, '{ nope')
       expect(() => loadConfig()).toThrow('config.json is no valid JSON')
-      writeFileSync(configJson, JSON.stringify({ tilid: { reviewStatus: 3 } }))
-      expect(() => loadConfig()).toThrow('config.json: expected tilid.reviewStatus: a string')
+      writeFileSync(configJson, JSON.stringify({ tilid: { defaultInstance: 3 } }))
+      expect(() => loadConfig()).toThrow('config.json: expected tilid.defaultInstance: a string')
       writeFileSync(configJson, JSON.stringify({ forge: { hosts: 'git.example.org' } }))
       expect(() => loadConfig()).toThrow('expected forge.hosts: an array of strings')
       writeFileSync(configJson, JSON.stringify({ forge: { links: { a: 1 } } }))
@@ -71,7 +33,7 @@ describe('the config', () => {
       writeFileSync(configJson, JSON.stringify({ tilid: { defaultInstance: 'acme' } }))
       expect(loadConfig()).toEqual({ tilid: { defaultInstance: 'acme' } })
     }
-    finally { rmSync(configJson) }
+    finally { rmSync(configJson, { force: true }) }
   })
 })
 
@@ -96,7 +58,7 @@ describe('the known forges', () => {
     expect(forgeLinks(['https://a b.org', 'https://ex.org:99999', 'forge.example.com'])).toEqual({ 'forge.example.com': 'https://forge.example.com' })
   })
 
-  test('gathers tea, gt, the environment and the config, beside the public kaynooo forge', () => {
+  test('gathers tea, gt, the environment and the config, beside the public kaynooo forge, as the git mod asks for them', () => {
     const was = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GITEA_INSTANCE_URL: process.env.GITEA_INSTANCE_URL, GITEA_CLI_HOST: process.env.GITEA_CLI_HOST }
 
     mkdirSync(join(home, 'tea'), { recursive: true })
@@ -110,9 +72,8 @@ describe('the known forges', () => {
     try {
       expect(Object.keys(knownForges({ forge: { hosts: ['own.example.org'] } })).sort()).toEqual(['env.example.org', 'git.kaynooo.fr', 'gt.example.org', 'own.example.org', 'tea.example.org'])
 
-      // what the git mod asks for, from the CLI
       writeFileSync(configJson, JSON.stringify({ tilid: { defaultInstance: 'acme' }, forge: { links: { 'git.home.lan': 'https://git.example.org' } } }))
-      const r = Bun.spawnSync(['bun', join(import.meta.dir, 'cli.ts'), 'trackers', '--json'], { stdout: 'pipe', stderr: 'pipe', env: process.env })
+      const r = Bun.spawnSync(['bun', join(import.meta.dir, 'trackers.ts')], { stdout: 'pipe', stderr: 'pipe', env: process.env })
 
       expect(r.stderr.toString()).toBe('')
       expect(JSON.parse(r.stdout.toString())).toEqual({

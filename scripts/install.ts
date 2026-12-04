@@ -1,4 +1,4 @@
-// What setup changes in a person's Herdr and Claude Code files, apart from the writing: each step answers the new content and what it did, so it can be shown and tested.
+// What setup changes in a person's Herdr files, apart from the writing: each step answers the new content and what it did, so it can be shown and tested.
 
 import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
@@ -37,14 +37,10 @@ export function mergeKeys(current: Keys, wanted: Keys): Merged<Keys> {
 
 interface Node {
   mod?: string
-  floating?: { id: string, content: { mod: string } }[]
   [key: string]: unknown
 }
 
-// The listening copy of the review mod: it answers review.open and the Changes panel's requests, and draws nothing.
-export const REVIEW_LISTENER = { id: 'review', content: { mod: 'review' }, edge: 'bottom', align: 'start' }
-
-// Shows the git mod where the layout had Herdr's Changes panel, and floats the review mod's listening copy at the root.
+// Shows the git mod where the layout had Herdr's Changes panel.
 export function patchLayout(layout: Node): Merged<Node> {
   const value: Node = structuredClone(layout)
   const changed: string[] = []
@@ -66,43 +62,7 @@ export function patchLayout(layout: Node): Merged<Node> {
 
   visit(value)
 
-  if (!(value.floating ?? []).some(block => block.content?.mod === 'review')) {
-    value.floating = [...(value.floating ?? []), REVIEW_LISTENER]
-    changed.push('the review mod listens for its keys from the layout\'s floating blocks')
-  }
-
   return { value, changed, kept: [] }
-}
-
-interface Settings {
-  hooks?: Record<string, { matcher?: string, hooks: { type: string, command: string }[] }[]>
-  [key: string]: unknown
-}
-
-// Runs the commit hook after every Bash call, unless a review-collect hook is already there (a checkout elsewhere, or set by hand).
-export function addCommitHook(settings: Settings, command: string): Merged<Settings> {
-  const value: Settings = structuredClone(settings)
-  const present = Object.values(value.hooks ?? {}).flat().flatMap(group => group.hooks).find(hook => hook.command.includes('review-collect.ts'))
-
-  if (present)
-    return { value, changed: [], kept: present.command === command ? [] : [`the commit hook stays ${present.command}`] }
-
-  value.hooks ??= {}
-  value.hooks.PostToolUse = [...(value.hooks.PostToolUse ?? []), { matcher: 'Bash', hooks: [{ type: 'command', command }] }]
-
-  return { value, changed: ['Claude Code files every commit it makes into a review'], kept: [] }
-}
-
-const PLACEHOLDER = /\{\{(\w+)\}\}/g
-
-// A skill names this checkout's CLI and folders through `{{NAME}}` placeholders, filled at install so a coworker's copy points at their own clone.
-export function fillSkill(text: string, values: Record<string, string>): string {
-  return text.replace(PLACEHOLDER, (whole, name: string) => {
-    if (!(name in values))
-      throw new Error(`no value for ${whole} in a skill`)
-
-    return values[name]!
-  })
 }
 
 // Writes `content` as a regular file at `target`, replacing a symlink left by an older setup instead of writing through it; a file already holding it is left alone so Herdr reloads nothing for nothing.
